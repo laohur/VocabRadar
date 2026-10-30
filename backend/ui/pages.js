@@ -341,264 +341,309 @@ PAGES.asr = async function (main) {
 
   const cfg = (await api('/api/config')).config || {};
   const st = await api('/api/asr/status').catch(() => ({}));
-  const gpu = st.gpu || {};
-  let curEngine = cfg.asr?.engine ?? 'faster-whisper';  // 默认引擎（实际生效；行上「默认」徽标）
-  let viewEngine = curEngine;                           // 当前点开查看的引擎（行高亮、下方详情）
 
-  // ---- 各引擎私有设定元素（常驻，随所查看引擎渲染进下方详情区） ----
-  const wmodel = select([['large-v3-turbo', 'large-v3-turbo'], ['tiny', 'tiny'],
-    ['base', 'base'], ['small', 'small'], ['medium', 'medium'],
-    ['large-v3', 'large-v3']],
-    cfg.asr?.whisper_model ?? 'large-v3-turbo');
-  const qsize = select([['0.6b', '0.6B'], ['1.7b', '1.7B']],
-    cfg.asr?.qwen3_size ?? '0.6b');
-  const mquant = select([['q4_K_M', 'q4_K_M'], ['q8_0', 'q8_0']],
-    cfg.asr?.moss_quant ?? 'q4_K_M');
-  const mpath = el('input', { value: cfg.asr?.moss_model_path || '',
-    placeholder: 'models/MOSS-Transcribe-Diarize-<quant>.gguf' });
-  const wcquant = select([['q5_0', 'q5_0']], cfg.asr?.wcpp_quant ?? 'q5_0');
-  const dev = select([['auto', t('auto (use CUDA when detected)')], ['cpu', 'cpu'],
-    ['cuda', 'cuda']], st.whisper_device || 'auto');
-  const ct = select([['', t('auto (int8 on CPU, float16 on CUDA)')], ['int8', 'int8'],
-    ['int8_float16', 'int8_float16'], ['float16', 'float16'], ['bfloat16', 'bfloat16']],
-    cfg.asr?.whisper_compute_type ?? '');
-
-  // ---- 通用设定（运行模式/结果缓存/转写并发，全引擎共用） ----
+  // ---- 通用设定（运行模式/结果缓存/转写并发/VAD 模型路径，全卡共用；
+  //      引擎锁定 transcribe-cpp 不再入 patch） ----
   const mode = select([['resident', t('resident (always on)')], ['on-demand', t('on-demand')]],
     cfg.asr?.mode ?? 'resident');
   const cacheOn = el('input', { type: 'checkbox', checked: cfg.asr?.cache !== false ? '' : null });
   const jslots = el('input', { type: 'number', min: '1', value: cfg.asr?.job_slots ?? 4 });
+  const vpath = el('input', { value: cfg.asr?.vad_model_path || '' });
   const asrPatch = () => ({
-    engine: curEngine, mode: mode.value, cache: cacheOn.checked,
+    mode: mode.value, cache: cacheOn.checked,
     job_slots: Math.max(1, Number(jslots.value) || 4),
-    whisper_model: wmodel.value, qwen3_size: qsize.value,
-    moss_quant: mquant.value, moss_model_path: mpath.value.trim(),
-    wcpp_quant: wcquant.value,
+    vad_model_path: vpath.value.trim(),
   });
   const setCard = settingsCard(t('Settings'), [
     [t('Run mode'), mode],
     [t('Result cache'), cacheOn, t('Deduplicate by video_id or audio content hash')],
     [t('Concurrent transcription slots'), jslots,
      t('Max simultaneous transcriptions (URL jobs + uploads share the pool); CPU is near-saturated at 1, tune up mainly for CUDA')],
+    [t('VAD model path (optional)'), vpath,
+     t('Leave empty for models/ inside the backend directory; the gguf auto-downloads on first use (HuggingFace, hf-mirror fallback). Or fill in a local file path.')],
   ], (_i, hint) => saveCfg('asr', asrPatch(), hint));
   left.append(setCard);
 
-  // ---- 模型卡（参照 LLM 模型卡片）：引擎行清单 + 下方所点引擎详情。
-  //      行点击只展开详情不写配置；切换默认引擎用详情区「设为默认」按钮，
-  //      默认引擎的行带「默认」徽标，查看中的行高亮 ----
-  const ENGINE_ROWS = [
-    ['faster-whisper', 'faster-whisper',
-     t('Default engine, falls back to CPU without GPU')],
-    ['qwen3-asr', 'qwen3-asr',
-     t('Haujet GGUF, GPU only (DML+Vulkan)')],
-    ['moss', 'MOSS-Transcribe-Diarize',
-     t('GPU, with speaker diarization; gguf auto-downloads on first use')],
-    ['whisper-cpp', 'whisper.cpp (large-v3-turbo q5_0)',
-     t('GPU CUDA, fastest tier (RTFx ~36x, ~1GB VRAM); binary & weights auto-download on first use')],
+  // ---- 模型卡（transcribe.cpp 卡片，/api/asr/models，api/cards.py 同构；
+  //      参照 cards.js 列表+详情形态）：清单行点开下方详情；内置卡只读
+  //      （改动另存为新卡）；「设为默认」写 asr.model 指针；「下载」预拉
+  //      卡 gguf 进 backend/models/ ----
+  const ASR_FAMILIES = [
+    ['whisper', 'whisper (default; VAD + windowed transcription)'],
+    ['qwen3', 'qwen3 (no timestamps; window bounds as timeline)'],
+    ['moss', 'moss (speaker diarization; no VAD by default)'],
   ];
-  const engineList = el('div', { class: 'mcards' });
-  const engineDetail = el('div', { class: 'mform' });
+  const VAD_PARAM_KEYS = ['threshold', 'neg_threshold', 'min_speech_ms',
+    'min_silence_ms', 'speech_pad_ms', 'max_speech_ms'];
+  let cards = [];
+  let curName = null;   // 查看中的卡名（null=未选）
+  let adding = false;   // 「+ 新增卡片」态：详情区渲染新卡空表单
+  const cardList = el('div', { class: 'mcards' });
+  const cardDetail = el('div', { class: 'mform' });
   const detailHint = el('div', { class: 'hint' });
 
-  function renderEngineList() {
-    engineList.innerHTML = '';
-    for (const [id, name] of ENGINE_ROWS) {
-      const row = el('div', { class: 'mcard' + (id === viewEngine ? ' sel' : ''),
-        'data-engine': id },
-        el('div', { class: 'mrow' },
-          el('div', { class: 'grow' },
-            el('div', {}, el('strong', {}, name), ' ',
-              ...(id === curEngine ? [badge(true, t('Default'))] : [])))));
-      row.addEventListener('click', () => pickEngine(id));
-      engineList.append(row);
+  const descOf = (c) => (currentLang() === 'zh'
+    ? (c.desc || c.desc_en || '') : (c.desc_en || c.desc || ''));
+
+  function renderCardList() {
+    cardList.innerHTML = '';
+    if (!cards.length) {
+      cardList.append(el('div', { class: 'hint' },
+        t('No cards yet — add one with "+ New card".')));
+      return;
+    }
+    for (const c of cards) {
+      const sel = !adding && curName != null && String(c.name) === curName;
+      const info = el('div', { class: 'grow' },
+        el('div', {}, el('strong', {}, c.name), ' ',
+          ...(c.is_default ? [badge(true, t('Default'))] : []),
+          ...(c.builtin ? [badge(true, t('Built-in'))] : [badge(false, '', t('Custom'))]),
+          ...(c.installed == null ? [] : [badge(c.installed, t('Downloaded'), t('Not downloaded'))])),
+        el('div', { class: 'hint mrow-sub' },
+          `${c.family} · ${c.gguf} · vad=${c.vad}${c.diarize === 'on' ? ' · diarize=on' : ''}`));
+      const d = descOf(c);
+      if (d) info.append(el('div', { class: 'hint mrow-sub' }, d));
+      const row = el('div', { class: 'mcard' + (sel ? ' sel' : '') },
+        el('div', { class: 'mrow' }, info));
+      row.addEventListener('click', () => {
+        adding = false;
+        curName = String(c.name);
+        renderCardList(); renderCardDetail();
+      });
+      cardList.append(row);
     }
   }
 
-  // ---- 预下载（fw/qwen3/moss 详情区「下载」按钮）----
-  // 按钮代表当前所选档位：初渲染与换档时按 /api/asr/downloads 刷新态
-  // （cached→已缓存置灰；running→进度置灰），点击起 2s 轮询直至终态
-  let dlTimer = null;
-  const stopDlPoll = () => { if (dlTimer) { clearInterval(dlTimer); dlTimer = null; } };
-  function applyDlBtn(btn, d) {
-    if (d && d.state === 'running') {
-      btn.disabled = true;
-      btn.textContent = d.progress > 0
-        ? t('Downloading {p}%', { p: d.progress }) : t('Downloading…');
-    } else if (d && (d.state === 'done' || d.cached)) {
-      btn.disabled = true;
-      btn.textContent = t('Cached');
-    } else {
-      btn.disabled = false;
-      btn.textContent = t('Download');
+  // 表单 → 提交体（空值不写；vad/diarize/max_window_sec/vad_params 留空＝
+  // 交后端按 family 补全，白名单同 core/asr_tc.normalize_card）
+  function asrCardPayload(inputs) {
+    const val = (k) => (inputs[k] ? inputs[k].value.trim() : '');
+    const body = { name: val('name'), family: val('family'), gguf: val('gguf') };
+    if (val('hf_repo')) body.hf_repo = val('hf_repo');
+    if (val('vad')) body.vad = val('vad');
+    if (val('diarize')) body.diarize = val('diarize');
+    const mw = val('max_window_sec');
+    if (mw !== '' && Number.isFinite(Number(mw))) body.max_window_sec = Number(mw);
+    for (const k of ['desc', 'desc_en']) if (val(k)) body[k] = val(k);
+    const vp = {};
+    for (const k of VAD_PARAM_KEYS) {
+      const raw = val('vp_' + k);
+      if (raw !== '' && Number.isFinite(Number(raw))) vp[k] = Number(raw);
     }
-  }
-  async function refreshDl(engine, tier, btn) {
-    try {
-      const r = await api('/api/asr/downloads');
-      if (btn.isConnected) applyDlBtn(btn, (r.downloads || {})[engine + ':' + tier]);
-    } catch (_e) { /* 状态未知保持可点 */ }
-  }
-  function startDl(engine, tier, btn) {
-    btn.disabled = true;
-    btn.textContent = t('Downloading…');
-    detailHint.className = 'hint';
-    detailHint.textContent = t('Download started…');
-    api('/api/asr/download', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ engine, tier }),
-    }).then(() => {
-      stopDlPoll();
-      const tick = async () => {
-        if (!engineDetail.isConnected) { stopDlPoll(); return; }  // 页面已切走
-        try {
-          const r = await api('/api/asr/downloads');
-          const d = (r.downloads || {})[engine + ':' + tier];
-          applyDlBtn(btn, d);
-          if (d && d.state === 'failed') {
-            stopDlPoll();
-            detailHint.className = 'error';
-            detailHint.textContent = t('Download failed: {msg}', { msg: d.error || '' });
-          } else if (d && (d.state === 'done' || d.cached)) {
-            stopDlPoll();
-            detailHint.className = 'hint';
-            detailHint.textContent = t('Model cached. Ready for transcription.');
-          }
-        } catch (_e) { /* 下轮重试 */ }
-      };
-      dlTimer = setInterval(tick, 2000);
-      return tick();
-    }).catch((e) => {
-      btn.disabled = false;
-      btn.textContent = t('Download');
-      detailHint.className = 'error';
-      detailHint.textContent = t('Download failed: {msg}', { msg: e.message });
-    });
+    if (Object.keys(vp).length) body.vad_params = vp;
+    return body;
   }
 
-  function renderEngineDetail() {
-    engineDetail.innerHTML = '';
-    engineDetail.append(el('div', { class: 'hint' },
-      ENGINE_ROWS.find((e) => e[0] === viewEngine)[2]));
-    let dlBtn = null;
-    if (viewEngine === 'faster-whisper') {
-      engineDetail.append(field(t('whisper tier'), wmodel));
-      // GPU 设备/精度归 faster-whisper：原独立 GPU 卡并入此展开区
-      engineDetail.append(el('div', { class: 'hint' }, t('GPU (faster-whisper)')));
-      if (gpu.installed || gpu.cuda_devices > 0) {
-        engineDetail.append(field(t('Device'), dev,
-          t('auto = use GPU when a CUDA device and cuBLAS are available; otherwise CPU. Takes effect on next engine start/unload (no hot switch)')));
-        engineDetail.append(field(t('Compute type'), ct,
-          t('Leave empty for automatic (CPU int8 / CUDA float16)')));
-        // 环境与生效状态行（回落原因可见，不遮蔽错误）
-        let line = t('CUDA devices: {n} · cuBLAS runtime: {lib}', {
-          n: gpu.cuda_devices ?? 0,
-          lib: gpu.installed ? (gpu.version || t('installed')) : t('not installed'),
+  // 下方详情表单（src=null → 新卡空表单；内置卡只读、Save=另存为新卡）
+  function renderCardForm(src) {
+    const isNew = !src;
+    const c = src || { name: '', family: 'whisper', gguf: '', builtin: false };
+    const inputs = {};
+    const form = el('div', { class: 'mform' });
+    const mk = (key, label, rows) => {
+      const input = rows > 1 ? el('textarea', { rows }) : el('input', {});
+      input.value = c[key] != null ? String(c[key]) : '';
+      inputs[key] = input;
+      form.append(field(label, input));
+    };
+    mk('name', t('Name (unique ID)'), 1);
+    inputs.family = select(ASR_FAMILIES, c.family || 'whisper');
+    form.append(field(t('Model family'), inputs.family));
+    mk('gguf', t('GGUF file name (stored in backend/models/)'), 1);
+    mk('hf_repo', t('HF repo (empty = locate only, no auto-download)'), 1);
+    inputs.vad = select([['', t('Family default (whisper/qwen3 on, moss off)')],
+      ['on', 'on'], ['off', 'off']], c.vad || '');
+    form.append(field(t('VAD (blank = family default)'), inputs.vad));
+    mk('max_window_sec', t('Max window seconds (blank = family default)'), 1);
+    inputs.diarize = select([['', t('Off (default)')], ['on', 'on'], ['off', 'off']],
+      c.diarize || '');
+    form.append(field(t('Diarize (speaker labels; blank = off)'), inputs.diarize));
+    mk('desc', 'Description (中文)', 3);
+    mk('desc_en', 'Description (English)', 3);
+    const vpBar = el('div', { class: 'chatbar' });
+    for (const k of VAD_PARAM_KEYS) {
+      const inp = el('input', { type: 'number', step: 'any', placeholder: k });
+      const cur = (c.vad_params || {})[k];
+      if (cur != null) inp.value = String(cur);
+      inputs['vp_' + k] = inp;
+      vpBar.append(field(k, inp));
+    }
+    form.append(el('div', { class: 'hint' }, t('VAD params (blank = built-in defaults)')), vpBar);
+
+    const submit = async (method) => {
+      const body = asrCardPayload(inputs);
+      detailHint.className = 'hint';
+      detailHint.textContent = t('Saving…');
+      try {
+        const r = await api('/api/asr/models'
+          + (method === 'PUT' ? '/' + encodeURI(c.name) : ''), {
+          method, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
         });
-        if (st.device_effective) {
-          line += ' · ' + t('Effective device: {d}', { d: st.device_effective });
-        }
-        if (st.device_note) {
-          line += ' · ' + t('fell back to CPU: {msg}', { msg: st.device_note });
-        }
-        engineDetail.append(el('div', { class: 'hint' }, line));
-      } else {
-        engineDetail.append(el('div', { class: 'hint' },
-          t('whisper GPU support not installed. Install with: {cmd}',
-            { cmd: 'python backend/scripts/install.py --whisper-gpu yes' })));
+        if (!r.ok) throw new Error(r.error || 'failed');
+        await refreshCards(body.name || c.name);
+      } catch (e) {
+        detailHint.className = 'error';
+        detailHint.textContent = e.message === 'builtin_card'
+          ? t('Built-in cards are read-only — change the Name to save as a new card.')
+          : e.message === 'duplicate_name'
+            ? t('That name already exists — pick another one.')
+            : t('Save failed: {msg}', { msg: e.message });
       }
-      dlBtn = el('button', { class: 'btn',
-        onclick: () => startDl('faster-whisper', wmodel.value, dlBtn) }, t('Download'));
-      wmodel.addEventListener('change', () => {
-        stopDlPoll();
-        refreshDl('faster-whisper', wmodel.value, dlBtn);
-      });
-      refreshDl('faster-whisper', wmodel.value, dlBtn);
-    } else if (viewEngine === 'qwen3-asr') {
-      engineDetail.append(field(t('Qwen3-ASR tier'), qsize,
-        t('0.6B = default tier (~1.35GB); 1.7B = quality tier (~2.15GB). First use downloads the tool (~103MB) and model from GitHub releases; GPU (DML+Vulkan) required — falls back to faster-whisper on CPU-only machines.')));
-      dlBtn = el('button', { class: 'btn',
-        onclick: () => startDl('qwen3-asr', qsize.value, dlBtn) }, t('Download'));
-      qsize.addEventListener('change', () => {
-        stopDlPoll();
-        refreshDl('qwen3-asr', qsize.value, dlBtn);
-      });
-      refreshDl('qwen3-asr', qsize.value, dlBtn);
-    } else if (viewEngine === 'whisper-cpp') {
-      engineDetail.append(field(t('whisper.cpp quant'), wcquant,
-        t('q5_0 = only tier (~574MB weights + ~685MB CUDA runtime, DLLs bundled — no pip cuBLAS needed). NVIDIA GPU required — falls back to faster-whisper on CPU-only machines. Weights from HuggingFace (hf-mirror fallback); binary from whisper.cpp release b5454; both auto-download on first use.')));
-      dlBtn = el('button', { class: 'btn',
-        onclick: () => startDl('whisper-cpp', wcquant.value, dlBtn) }, t('Download'));
-      wcquant.addEventListener('change', () => {
-        stopDlPoll();
-        refreshDl('whisper-cpp', wcquant.value, dlBtn);
-      });
-      refreshDl('whisper-cpp', wcquant.value, dlBtn);
+    };
+
+    const btns = el('div', { class: 'chatbar' });
+    if (c.builtin) {
+      form.append(el('div', { class: 'hint' },
+        t('Built-in card: read-only. Edits are saved as a NEW card — give it a different Name.')));
+      btns.append(el('button', { class: 'btn primary', onclick: () => submit('POST') },
+        t('Save')));
+    } else if (isNew) {
+      btns.append(el('button', { class: 'btn primary', onclick: () => submit('POST') },
+        t('Add card')));
     } else {
-      engineDetail.append(field(t('MOSS quant'), mquant,
-        t('q4_K_M = default, fastest tier; q8_0 = higher quality, larger file.')));
-      engineDetail.append(field(t('MOSS model path (optional)'), mpath,
-        t('Leave empty for models/ inside the backend directory; the gguf auto-downloads on first use (HuggingFace, hf-mirror fallback). Or fill in a local file path.')));
-      // B3+B1（2026-10-23）：moss 硬件探测透出——有非 CPU 设备照常；
-      // 仅 CPU 明示"极慢"并给一键改默认（不静默换引擎，换不换由用户点）
-      const mhw = st.moss_hw || {};
-      if (mhw.available && mhw.gpu) {
-        const names = (mhw.devices || []).map((d) => d.name || d.kind).filter(Boolean);
-        engineDetail.append(el('div', { class: 'hint' },
-          t('Compute devices: {list}', { list: names.join(', ') || t('GPU available') })));
-      } else if (mhw.available) {
-        engineDetail.append(el('div', { class: 'hint' },
-          t('Warning: no usable GPU device detected (CPU only). MOSS on CPU is extremely slow — speaker diarization is only available with MOSS, but faster-whisper is much faster on CPU.')));
-        engineDetail.append(el('button', {
-          class: 'btn', onclick: async () => {
-            viewEngine = 'faster-whisper';
-            await saveCfg('asr', Object.assign(asrPatch(), { engine: 'faster-whisper' }), detailHint);
-            curEngine = 'faster-whisper';
-            renderEngineList();
-            renderEngineDetail();  // 详情区随新默认重渲染（B1 提示消失）
-          },
-        }, t('Use faster-whisper as default')));
-      } else {
-        engineDetail.append(el('div', { class: 'hint' },
-          t('transcribe-cpp not installed — MOSS unavailable until backend setup completes.')));
-      }
-      dlBtn = el('button', { class: 'btn',
-        onclick: () => startDl('moss', mquant.value, dlBtn) }, t('Download'));
-      mquant.addEventListener('change', () => {
-        stopDlPoll();
-        refreshDl('moss', mquant.value, dlBtn);
+      btns.append(el('button', { class: 'btn primary', onclick: () => submit('PUT') },
+        t('Save')));
+      btns.append(el('button', {
+        class: 'btn', onclick: async () => {
+          if (!confirm(t('Delete card {name}? (the gguf file in backend/models/ is kept)',
+            { name: c.name }))) return;
+          try {
+            const r = await api('/api/asr/models/' + encodeURI(c.name), { method: 'DELETE' });
+            if (!r.ok) throw new Error(r.error || 'failed');
+            curName = null;
+            await refreshCards();
+          } catch (e) {
+            detailHint.className = 'error';
+            detailHint.textContent = e.message === 'builtin_card'
+              ? t('Built-in cards cannot be deleted.')
+              : t('Delete failed: {msg}', { msg: e.message });
+          }
+        },
+      }, t('Delete')));
+    }
+    if (c.name && !c.is_default) {
+      btns.append(el('button', {
+        class: 'btn', onclick: async () => {
+          await saveCfg('asr', { ...asrPatch(), model: c.name }, detailHint);
+          await refreshCards();
+        },
+      }, t('Set as default')));
+    }
+    // 下载按钮（设为默认右侧）：手动预拉卡 gguf 进 backend/models/，
+    // 进行中 2s 轮询进度；表单被重渲染/切页后轮询随 form 脱离 DOM 自行停止
+    if (c.name) {
+      const dlBtn = el('button', { class: 'btn' });
+      let poll = null;
+      const stopPoll = () => { if (poll) { clearInterval(poll); poll = null; } };
+      const tick = async () => {
+        if (!form.isConnected) { stopPoll(); return; }  // 表单已重渲染/切走
+        let c2 = null;
+        try {
+          const r = await api('/api/asr/models');
+          c2 = (r.cards || []).find((x) => String(x.name) === String(c.name)) || null;
+        } catch (_e) { return; /* 下轮重试 */ }
+        const d = c2 && c2.download;
+        if (d && d.state === 'running') {
+          dlBtn.disabled = true;
+          const p = t('Downloading {p}%', { p: Math.round(d.progress || 0) });
+          dlBtn.textContent = p;
+          detailHint.className = 'hint';
+          detailHint.textContent = p + (d.source ? ' · ' + d.source : '');
+          return;  // 继续轮询
+        }
+        stopPoll();
+        if (d && d.state === 'failed') {
+          dlBtn.disabled = false;
+          dlBtn.textContent = t('Download');
+          detailHint.className = 'error';
+          detailHint.textContent = t('Download failed: {msg}', { msg: d.error || '' });
+          return;
+        }
+        const inst = c2 ? Boolean(c2.installed) : Boolean(c.installed);
+        dlBtn.disabled = inst;
+        dlBtn.textContent = inst ? t('Downloaded') : t('Download');
+        if (d && d.state === 'done') {
+          detailHint.className = 'hint';
+          detailHint.textContent = t('Model downloaded into backend/models/.');
+        }
+      };
+      const running = c.download && c.download.state === 'running';
+      dlBtn.disabled = Boolean(running) || Boolean(c.installed);
+      dlBtn.textContent = running
+        ? t('Downloading {p}%', { p: Math.round(c.download.progress || 0) })
+        : (c.installed ? t('Downloaded') : t('Download'));
+      dlBtn.addEventListener('click', async () => {
+        dlBtn.disabled = true;
+        detailHint.className = 'hint';
+        detailHint.textContent = t('Download started…');
+        try {
+          await api('/api/asr/models/download/' + encodeURI(c.name), { method: 'POST' });
+          stopPoll();
+          poll = setInterval(tick, 2000);
+          await tick();
+        } catch (e) {
+          dlBtn.disabled = false;
+          detailHint.className = 'error';
+          detailHint.textContent = t('Download failed: {msg}', { msg: e.message });
+        }
       });
-      refreshDl('moss', mquant.value, dlBtn);
+      btns.append(dlBtn);
     }
-    const btns = el('div', { class: 'chatbar' },
-      el('button', {
-        class: 'btn', onclick: () => saveCfg('asr', asrPatch(), detailHint),
-      }, t('Save Settings')));
-    if (viewEngine !== curEngine) {  // 已是默认引擎时不出按钮（行上「默认」徽标即标识）
-      btns.append(el('button', { class: 'btn', onclick: setDefault }, t('Set as default')));
+    form.append(btns, detailHint);
+    return form;
+  }
+
+  function renderCardDetail() {
+    cardDetail.innerHTML = '';
+    if (adding) { cardDetail.append(renderCardForm(null)); return; }
+    const c = curName == null ? null
+      : cards.find((x) => String(x.name) === curName);
+    cardDetail.append(c ? renderCardForm(c)
+      : el('div', { class: 'mform mform-empty' },
+        t('Select a card above to view and edit its details.')));
+  }
+
+  async function refreshCards(selectName) {
+    try {
+      const r = await api('/api/asr/models');
+      cards = r.cards || [];
+      if (selectName != null) {
+        curName = cards.some((x) => String(x.name) === String(selectName))
+          ? String(selectName) : null;
+      } else if (curName != null && !cards.some((x) => String(x.name) === curName)) {
+        curName = null;  // 原选中卡已被删除
+      }
+      adding = false;
+      renderCardList(); renderCardDetail();
+    } catch (e) {
+      cards = []; curName = null; adding = false;
+      cardList.innerHTML = ''; cardDetail.innerHTML = '';
+      cardList.append(el('div', { class: 'error' },
+        t('Failed to load cards: {msg}', { msg: e.message })));
     }
-    if (dlBtn) btns.append(dlBtn);
-    engineDetail.append(btns, detailHint);
   }
 
-  function pickEngine(id) {
-    viewEngine = id;  // 只切换查看，不写配置
-    renderEngineList();
-    renderEngineDetail();
-  }
-
-  async function setDefault() {
-    curEngine = viewEngine;
-    renderEngineList();
-    renderEngineDetail();  // 「设为默认」按钮随已默认消失
-    await saveCfg('asr', asrPatch(), detailHint);
-  }
-
+  // st.devices 是对象数组（{name, kind, device_type, memory_total}），直 join
+  //   会渲染成 [object Object]——取显示名（name 优先，回落 kind）。
+  const devNames = (st.devices || []).map((d) => d.name || d.kind);
+  const devLine = devNames.length
+    ? ' ' + t('Compute devices: {list}', { list: devNames.join(' / ') })
+      + ((st.gpu || {}).available ? ' · ' + t('GPU available') : '')
+    : '';
   left.append(el('div', { class: 'card' },
     el('h2', {}, t('Models')),
-    el('div', { class: 'hint' }, t('Click a card to expand its details; use "Set as default" to switch the engine.')),
-    engineList, engineDetail));
-  renderEngineList();
-  renderEngineDetail();
+    el('div', { class: 'hint' },
+      t('Click a card to expand its details; use "Set as default" to switch the model.') + devLine),
+    el('div', { class: 'chatbar' },
+      el('button', {
+        class: 'btn', onclick: () => {
+          adding = true; curName = null;
+          renderCardList(); renderCardDetail();
+        },
+      }, t('+ New card'))),
+    cardList, cardDetail));
+  refreshCards();
 
   // ---- 缓存管理 ----
   const cacheCard = el('div', { class: 'card' }, el('h2', {}, t('Result Cache')));

@@ -24,7 +24,7 @@ import { capContextByBytes } from './main-text.js';
 //   治"多人误判一人"幻觉（docs/聊天说话人混淆调研.md）；
 //   文本侧栏轻量版（2026-10-23 裁定）：非视频页用 Page info 块只做主题锚定
 import { getVideoMeta, formatVideoMetaBlock, getPageMeta, formatPageMetaBlock } from './video-meta.js';
-import { CHAT_WORD_PROMPT, CHAT_SIDEBAR_PROMPT } from './llm.js';
+import { CHAT_WORD_PROMPT, CHAT_SIDEBAR_PROMPT, CHAT_VIDEO_SIDEBAR_PROMPT, CHAT_TEXT_SIDEBAR_PROMPT } from './llm.js';
 
 // 第357次（用户："让 config.json 生效…我手动调的为准"）：三项对话参数
 //   （chatContextMaxBytes/chatWordPrompt/chatSidebarPrompt）改为三级优先取数——
@@ -418,33 +418,58 @@ async function sendMessage(content) {
  * 2026-09-02 修正占位为 {text}（兼容旧存 {}）：
  *   提示词从一套拆成两套，按入口类型取用：
  *     · kind='word'    —— 右键查词面板、悬浮提示里点开的单词，模板含 {text}（= 该词/选区）
- *     · kind='sidebar' —— 文本侧栏正文、视频侧栏字幕，正文由上下文区承载，模板不含 {text}
+ *     · kind='sidebar' → 兼容旧口径，等价 'text-sidebar'
+ *     · kind='text-sidebar' —— 文本侧栏正文，正文由上下文区承载，模板不含 {text}
+ *     · kind='video-sidebar' —— 视频侧栏字幕（可能混合多位说话人，模板强调归一禁止）
  *   侧栏模板不含 {text} 时 split 是无害空转，故仍统一走同一套替换（同时兼容旧 {}）。
+ * 2026-10-28 说话人混合优化：侧栏模板一分为二。kind 子类型决定 storageKey：
+ *   · 'video-sidebar' → chatVideoSubtitlePrompt（字幕，强调说话人混合）
+ *   · 'text-sidebar'  → chatTextSidebarPrompt（正文，干净总结）
+ *   · 旧 'sidebar'    → 等价 text-sidebar
+ *   存储迁移：旧键 chatSidebarPrompt 有值而新键无值时，一次性写入两新键后等价失效。
  * 第357次（用户："让 config.json 生效…我手动调的为准"）：模板同样三级优先——
- *   config.json chatWordPrompt/chatSidebarPrompt ＞ storage ＞ llm.js 内置常量。
+ *   config.json 出厂值 ＞ storage ＞ llm.js 内置常量。
  * @param {string} text 引用文本
- * @param {string} kind 'word' | 'sidebar'
+ * @param {string} kind 'word' | 'sidebar' | 'video-sidebar' | 'text-sidebar'
  * @returns {Promise<string>} 首条消息
  */
 async function buildFirstPrompt(text, kind) {
-  const isWord = kind !== 'sidebar';
-  const key = isWord ? 'chatWordPrompt' : 'chatSidebarPrompt';
-  const def = isWord ? CHAT_WORD_PROMPT : CHAT_SIDEBAR_PROMPT;
+  // 子类型归一：旧 'sidebar' 等价 'text-sidebar'
+  const sub = (!kind || kind === 'sidebar') ? 'text-sidebar' : kind;
+  const isWord = sub === 'word';
+  const isVideo = sub === 'video-sidebar';
+  const storageKey = isWord ? 'chatWordPrompt' : (isVideo ? 'chatVideoSubtitlePrompt' : 'chatTextSidebarPrompt');
+  const def = isWord ? CHAT_WORD_PROMPT : (isVideo ? CHAT_VIDEO_SIDEBAR_PROMPT : CHAT_TEXT_SIDEBAR_PROMPT);
   const fill = (tpl, langName) => tpl.split('{text}').join(text).split('{}').join(text).split('{lang}').join(langName);
   // 一级取数：storage（模板 + 释义语言一次拿齐），失败退内置常量 + 'English'
   let tpl = def;
   let langName = 'English';
   try {
     const res = await new Promise((resolve) => {
-      try { chrome.storage.local.get({ [key]: def, meaningLanguage: 'zh' }, resolve); } catch (_) { resolve({}); }
+      try { chrome.storage.local.get({ [storageKey]: def, meaningLanguage: 'zh' }, resolve); } catch (_) { resolve({}); }
     });
     const langCode = String((res && res.meaningLanguage) || 'zh');
     langName = LANG_NAMES[langCode] || langCode;
-    tpl = String((res && res[key]) || '') || def;
+    tpl = String((res && res[storageKey]) || '') || def;
+    // 迁移：旧键 chatSidebarPrompt 有值而新键无值 → 写回两新键（用户老自定义模板不丢）
+    if (!isWord) {
+      const legacy = String((res && res.chatSidebarPrompt) || '').trim();
+      const hasNew = String((res && res[storageKey]) || '').trim();
+      if (legacy && !hasNew) {
+        try {
+          chrome.storage.local.set({
+            chatVideoSubtitlePrompt: legacy,
+            chatTextSidebarPrompt: legacy
+          });
+        } catch (_) { /* 写失败不影响当次取数，旧值仍在 storage 不丢 */ }
+        tpl = legacy;
+      }
+    }
   } catch (_) { /* 保底内置常量 */ }
   // 第357次：config.json 出厂模板有有效值则覆盖 storage 值（"我手动调的为准"）
   try {
-    const v = (await readChatCfg())[key];
+    const cfg = await readChatCfg();
+    const v = cfg[storageKey];
     if (typeof v === 'string' && v.trim()) tpl = v;
   } catch (_) { /* 读不到维持上一级取数结果 */ }
   return fill(tpl, langName);
@@ -457,7 +482,7 @@ async function buildFirstPrompt(text, kind) {
  *   1. 只唤起、只预填，绝不自动发起请求——发送权完全归用户（避免误点即消耗额度/等待）
  *   2. 无文本也能唤起：此时引用区隐藏、输入框为空，用户可直接自由提问
  * @param {string} [text] 要讨论的对象（单词/选区/字幕/正文），用于填充提问语模板的 {}
- * @param {string} [kind] 入口类型：'word'（右键查词/悬浮提示的单词）| 'sidebar'（文本侧栏正文/视频侧栏字幕）
+ * @param {string} [kind] 入口类型：'word' | 'text-sidebar'（网页正文）| 'video-sidebar'（视频字幕）；旧 'sidebar' 等价 text-sidebar
  * @param {string} [contextText] 上下文框正文。第一百八十六次（用户："对话框的上下文依旧胡说。
  *   老毛病，并不是第一次出现。你复述一遍我的要求上下文来源。"）：按 note.txt 原始规定，
  *   上下文框的正文**只有两种来源**——Readability 提取的网页正文，或字幕；
@@ -502,7 +527,9 @@ export async function openChatPanel(text, kind, contextText) {
   //   元数据放上下文头部（用户可编辑，不想要可删）；元数据自身不计字节上限——
   //   它是少量锚点信息，截断只作用在正文上。视频侧栏入口传的是 text 不传
   //   contextText（字幕经 MAX_TEXT 截断的原口径不变），故判 kind 而非 contextText。
-  if (ctxClipped && kind === 'sidebar') {
+  //   kind 子类型：'text-sidebar' / 'video-sidebar' / 旧 'sidebar'  alike 都进元数据块；
+  //   'word' 不进（单词查询无需视频/页面元数据）。
+  if (ctxClipped && kind && kind !== 'word') {
     try {
       let block = formatVideoMetaBlock(getVideoMeta());
       if (!block) block = formatPageMetaBlock(getPageMeta());

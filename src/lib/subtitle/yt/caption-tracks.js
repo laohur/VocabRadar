@@ -267,21 +267,20 @@ async function getYouTubeCaptionTracks() {
 /**
  * 获取 YouTube 字幕（返回所有轨道 + 默认轨道字幕）
  *
- * 默认轨道选择策略（2026-07-03 按用户确认调整）：
- *   1) 首选 learnLanguage（所学语言=目标语言）轨道，前缀匹配
- *   2) 无则取第一条非 meaningLanguage（释义语言）轨道（避免默认选母语字幕）
- *   四层链：原始语言 → 目标语言 → 界面语言 → 释义语言 → 首条（第421次，用户裁定）。
+ * 默认轨道选择策略（20261029 用户裁定：用户设定的语言对最高优先，没有"原始语言"
+ *   一说——YouTube 的原始语言概念只用于字幕默认轨道，不属于注释选轨）：
+ *   仅 learn 层：先 ASR 轨再任意同语言轨（前缀匹配 learnLanguage）。
+ *   无 learn 轨命中 → pickedIndex=-1（默认字幕不启用，轨道列表留给下拉手选）。
  * 反思：旧版曾硬编码优先 en（无视用户语言），第419次又改成 uiLanguage 首选——
  *   uiLanguage 默认 'en' 且 popup 不暴露，用户改学习语言后重拉仍恒选英语轨，
- *   "默认首选目标语言"从未生效。
+ *   "默认首选目标语言"从未生效；第421次又引入"原始语言层"导致非学习语言字幕
+ *   被错误注释（20261029 截图故障）。用户手动选轨最高优先（tracks.js 手选恢复）。
  *
- * @param {string} [learnLanguage='en'] 所学语言（第2层）
- * @param {string} [meaningLanguage='zh'] 释义语言（第4层）
- * @param {string} [uiLanguage='en'] 界面语言（第3层）
+ * @param {string} [learnLanguage='en'] 所学语言（唯一定轨依据）
  * @returns {Promise<{tracks: Array, subtitles: Array|null, pickedIndex: number}|null>}
  */
-export async function getYouTubeSubtitles(learnLanguage = 'en', meaningLanguage = 'zh', uiLanguage = 'en') {
-  console.log('[VocabRadar][youtube] 开始获取字幕, learnLanguage=' + learnLanguage + ' meaningLanguage=' + meaningLanguage + ' uiLanguage=' + uiLanguage);
+export async function getYouTubeSubtitles(learnLanguage = 'en') {
+  console.log('[VocabRadar][youtube] 开始获取字幕, learnLanguage=' + learnLanguage);
   // 尽早注入页面主世界脚本，确保 YouTube 播放器的字幕请求能被拦截
   injectPageScript();
   // 拆分接驳：原直读 _pageScriptReady/_pageTimedtextCache.length 改走状态快照（取值时点等价）
@@ -299,29 +298,25 @@ export async function getYouTubeSubtitles(learnLanguage = 'en', meaningLanguage 
     if (!trackList || trackList.length === 0) {
       console.warn('[VocabRadar][youtube] 字幕轨道列表为空（含 innertube 补拉）');
       // 第399次：页面四路+innertube 全空 → backend yt-dlp 兜底（失败保持 return null 语义）
-      // 第419次：兜底语言同步改为界面语言（与默认选轨一致）
-      return await backendSubtitlesFallback(uiLanguage, null);
+      // 20261029 裁定：兜底语言从界面语言改为学习语言（yt-dlp 按学习语言提取）
+      return await backendSubtitlesFallback(learnLanguage, null);
     }
   }
   console.log('[VocabRadar][youtube] 所有字幕轨道:', trackList.map((t) => `${t.languageCode}=${t.name}`).join(', '));
 
-  // 第421次：默认选轨四层链（用户裁定）：原始语言 → 目标语言(learnLanguage)
-  //   → 界面语言(uiLanguage) → 释义语言(meaningLanguage) → 首条。
-  //   每层先 ASR 轨再任意同语言轨（前缀匹配）。原始语言 = 首条 ASR 轨的语言
-  //   （ASR 只从原始音频生成，其语言即视频原生语言；无 ASR 轨则无原始语言
-  //   信号，跳过该层）。用户手动选轨最高优先（tracks.js 手选恢复），本链仅决定默认。
-  const pickLayer = (lang) => {
-    let i = trackList.findIndex((t) => t.kind === 'asr' && t.languageCode.startsWith(lang));
-    if (i < 0) i = trackList.findIndex((t) => t.languageCode.startsWith(lang));
-    return i;
-  };
-  const origLang = (trackList.find((t) => t.kind === 'asr') || {}).languageCode || '';
-  let pickedIndex = origLang ? pickLayer(origLang) : -1;
-  if (pickedIndex < 0) pickedIndex = pickLayer(learnLanguage);
-  if (pickedIndex < 0) pickedIndex = pickLayer(uiLanguage);
-  if (pickedIndex < 0) pickedIndex = pickLayer(meaningLanguage);
-  if (pickedIndex < 0) pickedIndex = 0;
-const picked = trackList[pickedIndex];
+  // 20261029 裁定：默认选轨仅 learn 层——用户设定的语言对最高优先，不是用户
+  //   选定的语言就不应该注释。先 ASR 轨再任意同语言轨（前缀匹配）。
+  //   用户手动选轨最高优先（tracks.js 手选恢复），本链仅决定默认。
+  let pickedIndex = -1;
+  if (learnLanguage) {
+    pickedIndex = trackList.findIndex((t) => t.kind === 'asr' && t.languageCode.startsWith(learnLanguage));
+    if (pickedIndex < 0) pickedIndex = trackList.findIndex((t) => t.languageCode.startsWith(learnLanguage));
+  }
+  if (pickedIndex < 0) {
+    console.log(`[VocabRadar][youtube] 无学习语言(${learnLanguage})轨道 → 默认字幕不启用（可下拉手选）`);
+    return { tracks: trackList, subtitles: null, pickedIndex: -1 };
+  }
+  const picked = trackList[pickedIndex];
   console.log(`[VocabRadar][youtube] 默认选中轨道: ${picked.languageCode} (${picked.name}) kind=${picked.kind || '-'}`);
 
   // 调用 fetchYouTubeTrack 下载默认轨道（避免重复 XML/JSON 解析逻辑）
@@ -330,7 +325,7 @@ const picked = trackList[pickedIndex];
     // 第399次：轨道在但五路内容拉取全空（PoToken 语境常见）→ backend 兜底；
     // 失败时保留原返回结构（轨道列表仍可用于下拉）
     console.warn('[VocabRadar][youtube] 默认轨道内容拉取为空, backend 兜底');
-    return await backendSubtitlesFallback(uiLanguage, { tracks: trackList, subtitles: [], pickedIndex });
+    return await backendSubtitlesFallback(learnLanguage, { tracks: trackList, subtitles: [], pickedIndex });
   }
   return { tracks: trackList, subtitles, pickedIndex };
 }

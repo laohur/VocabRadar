@@ -30,6 +30,8 @@
 // 本门面仅 re-export 全部原导出符号（符号名不变），所有引用方零改动。
 export {
   translate, getLastTranslateChannel, getMeaningLang, getAvailability, primeTranslator, targetScriptOk,
+  // 句翻译（第570次：非单词口径——不写词典、s_sent 句缓存 30 天过期；th/query-card 多词选区用）
+  translateSentence,
   // 翻译优先级档常量（调用方按来源传档：2=视频侧栏，1=网页正文；true/3=交互）
   PRIO_INTERACT, PRIO_VIDEO, PRIO_WEB, PRIO_LOW,
   // 渠道勾选整表（第514次：绕过 translate() 直发 TRANSLATE_TEXT 的调用方同口径传参）

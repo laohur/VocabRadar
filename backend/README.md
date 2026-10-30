@@ -7,14 +7,9 @@
 ## 启动
 
 ```bash
-# 1. 首次安装（幂等，可重复跑）：装依赖、下 llama.cpp（模型由 llama-server 首次选卡时自动下载）；
-#    检测到 NVIDIA GPU 时会询问是否安装 whisper GPU 支持（y/N，回车默认不装）
+# 1. 首次安装（幂等，可重复跑）：装依赖、下 llama.cpp
+#    （LLM 模型由 llama-server 首次选卡时自动下载；ASR 卡 gguf 首用自动下载）
 python backend/scripts/install.py
-
-# 1b.（可选）whisper GPU 加速（NVIDIA 显卡）：装后管理界面 ASR 页出现「GPU」
-#     设定卡，转写约快 5 倍；不装无此卡，whisper 走 CPU，行为与从前一致。
-#     详见下方「whisper GPU 加速」；--whisper-gpu no 可明确跳过
-python backend/scripts/install.py --whisper-gpu yes
 
 # 2. 升级（llama.cpp / yt-dlp；详见下方「升级」章节）
 python backend/scripts/install.py --check
@@ -57,60 +52,41 @@ python backend/app.py --port 8888
   因此不存在「每张卡各选设备」；切换设备需改 `binaries.gpu` 重装并重启。
 - 兼容：CUDA 版仅 NVIDIA；非 NVIDIA 卡请用默认 Vulkan。
 
-### ASR（三引擎，`asr.engine` 选一）
+### ASR（transcribe.cpp 单引擎，卡片驱动，2026-10-29 统一）
 
-| 引擎 | 推理载体 | 设备 |
-|---|---|---|
-| faster-whisper（默认） | CTranslate2（进程内） | **可选**（`asr.whisper_device` auto/cpu/cuda）：未装 GPU 支持时 CPU int8；装了 cuBLAS 后 auto=检测到即用 GPU，失败回落 CPU |
-| qwen3-asr | DML 编码 + llama.cpp Vulkan 解码（独立 python 子进程） | GPU 专用（Windows + DirectML），纯 CPU 不可用，自动回落 faster-whisper |
-| MOSS | transcribe.cpp（ggml 系，进程内） | Vulkan / CUDA 后端包自动探测；CPU 不可用级，无 GPU 时报错回落 faster-whisper |
+唯一引擎 transcribe.cpp（PyPI `transcribe-cpp` + 平台原生 provider 轮子：
+win/linux=CPU+Vulkan、mac arm64=CPU+Metal，双包版本须一致）。模型按**卡片**
+管理（管理界面 ASR 页），三张内置卡：
+
+| 卡片 | family | 语言覆盖 | 时间戳 | VAD | 单窗上限 | 说话人分离 | Q4 权重 |
+|---|---|---|---|---|---|---|---|
+| whisper-large-v3-turbo（默认） | whisper | 99 语 | 段级 | 开 | 60s | — | ~511MB |
+| qwen3asr-1.7B | qwen3 | ~30 语 | 无（段=窗界） | 开 | 30s | — | ~1.26GB |
+| moss | moss | zh/en | 段级 | 关（时长窗） | 60s | ✔（逐窗独立聚类） | ~589MB |
+
+- 选卡：`asr.model` 指针（管理页 ASR 页「设为默认」）；换卡不热切，下次引擎
+  加载生效。缓存条目按引擎标签 `transcribe-cpp/<卡名>` 隔离，换卡自然失效。
+- 转写流程：卡 vad=on（whisper/qwen3）走 silero VAD 覆盖 → 能量谷切窗逐窗
+  转写（空洞 ≥30s 补转）；卡 vad=off（moss）全片覆盖按固定时长时间窗切分
+  （不跑 VAD；整段单次 run 长音频会 KV OOM——实测 ≤800s 安全、1592s 必挂）。
+- gguf 首用自动下载（HF → hf-mirror 兜底）落 `backend/models/`；也可手动放置。
+- 内置卡只读（改动另存为新卡）；卡片字段/校验见 `core/asr_tc.normalize_card`。
 
 ### OCR（`ocr.engine` 选一）
 
 - llm（默认）：复用对话 LLM 的 llama-server 多模态视觉（mmproj）。
 - rapidocr：进程内 PP-OCR，纯 CPU（ONNX），随 pip 分发无需下载。
 
-### whisper GPU 加速（可选，NVIDIA 显卡）
-
-faster-whisper 的 GPU 推理只支持 CUDA（其引擎 CTranslate2 没有 Vulkan/DML
-后端），因此做成可选安装：默认不装，安装时检测到 NVIDIA 显卡才会询问。
-
-```bash
-python backend/scripts/install.py                    # 检测到 NVIDIA 显卡时询问 y/N（回车=不装）
-python backend/scripts/install.py --whisper-gpu yes  # 跳过询问直接安装
-python backend/scripts/install.py --whisper-gpu no   # 明确跳过
-```
-
-- 装的内容：`nvidia-cublas-cu12`（下载约 553MB；cuDNN 9 已随 ctranslate2 的
-  Windows 包自带，无需另装。Linux 会另装 cudnn 包）。
-- 装了之后：管理界面 ASR 页出现「GPU」设定卡，设备默认 auto——检测到 CUDA
-  即用 GPU，失败自动回落 CPU 并在状态行显示原因；设备/计算精度改动下次引擎
-  启动生效。同档转写约快 5 倍（见下表）。
-- 不装：无此卡，whisper 一律 CPU，与从前行为一致。已装后重跑安装器自动跳过。
-
-性能对照（本项目 2026-10 基准：同机同素材，RTX 5060 Laptop 8GB，
-large-v3-turbo 档，RTFx = 音频秒 ÷ 处理秒，数值越大越快）：
-
-| 设备 | RTFx |
-|---|---|
-| GPU（CUDA float16） | 11–14x |
-| CPU（int8） | 2.2–2.7x |
-
-### 为什么只有 whisper 需要装 CUDA？
-
-其他模型不是不用 GPU，而是用了**免安装**的 GPU 路径——运行库随显卡驱动或
-Windows 系统自带，用户无需下载任何东西：
+### 设备说明（全线 Vulkan 为主）
 
 | 功能 | GPU 后端 | 免装的原因 |
 |---|---|---|
-| 对话 / 翻译 / 视觉 OCR（llama.cpp） | Vulkan | 一份二进制通吃 NVIDIA/AMD/Intel，运行库随显卡驱动自带 |
-| MOSS（ggml 系） | Vulkan | 同上 |
-| Qwen3-ASR | DirectML | Windows 系统自带运行时 |
-| faster-whisper（CTranslate2） | 仅 CUDA | 该引擎的 GPU 后端只有 CUDA，没有 Vulkan/DML |
+| 对话 / 翻译 / 视觉 OCR（llama.cpp） | Vulkan（可选 CUDA 二进制档） | 一份二进制通吃 NVIDIA/AMD/Intel，运行库随显卡驱动自带 |
+| ASR（transcribe.cpp） | Vulkan（win/linux）/ Metal（mac arm64） | provider 轮子免装运行库；CUDA 档另有 `transcribe-cpp-native-cu12`（约 193MB，按需手动装） |
 
 Vulkan 的取舍：NVIDIA 显卡上比 CUDA 慢约 15%（社区同卡对照通常在
 10–30% 区间），换来 AMD/Intel 显卡开箱即用、免掉数百 MB 运行库下载与
-CUDA 版本匹配——所以本后端的 llama.cpp/MOSS 统一用 Vulkan 构建。
+CUDA 版本匹配——所以本后端的 llama.cpp/transcribe.cpp 统一用 Vulkan 构建。
 出处：
 
 - llama.cpp 官方 llama-bench 排行榜（CUDA 居首、Vulkan 以覆盖面见长）：
@@ -118,9 +94,6 @@ CUDA 版本匹配——所以本后端的 llama.cpp/MOSS 统一用 Vulkan 构建
   [Vulkan 榜](https://github.com/ggml-org/llama.cpp/discussions/10879)
 - Vulkan 后端介绍（NVIDIA 卡约慢 15%）：
   [llama.cpp gets Vulkan backend](https://lllm.dev/news/llamacpp-vulkan)
-- CTranslate2 GPU 后端仅 CUDA：
-  [CTranslate2 安装文档](https://opennmt.net/CTranslate2/installation.html) ·
-  [faster-whisper README（cuBLAS for CUDA 12 + cuDNN 9）](https://github.com/SYSTRAN/faster-whisper#gpu)
 
 ## API
 
@@ -146,23 +119,27 @@ CORS 只放行浏览器扩展 origin；管理界面见 `GET /`（`backend/ui/`�
   llm_start_failed`、上游不可达 `502 llm_unreachable`。
 - **POST /v1/audio/transcriptions** — OpenAI 转写薄壳（与
   `/api/asr/transcribe` 共用实现）：multipart `file` 必带，`language` 可带
-  （透传），`model` 忽略（引擎固定 faster-whisper，由后端配置决定），
+  （透传），`model` 忽略（引擎由后端配置决定——transcribe.cpp 当前卡），
   `response_format` 恒 json。成功 `{"text": "..."}`；失败为 backend 形状
   （400 missing_file/bad_audio、503 asr_engine_failed）。
 
 ### 功能 API（/api/*）
 
-ASR（faster-whisper）：
+ASR（transcribe.cpp 单引擎，卡片驱动；引擎/缓存标签由配置 `asr.model` 当前卡决定）：
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | /api/asr/transcribe | multipart `file` 必带，`engine`/`language`/`video_id` 可选 → `{ok, cached, text, language, segments?}`；结果缓存（key=video_id 或音频 SHA-256 前 16 位，命中需引擎/语言一致） |
-| POST | /api/asr/jobs | `{url, language?}` 提交视频 URL → `{ok, id, status, cached}`；边下边转，缓存命中直接 completed |
-| GET | /api/asr/jobs/<id>?after=N | 增量轮询：任务快照 + 第 N 段后新增 `segments` + `segments_total` + `progress{download, transcribe}`；status ∈ queued/downloading/transcribing/completed/failed，failed 带 error |
-| GET | /api/asr/status | 引擎状态 |
+| POST | /api/asr/transcribe | multipart `file` 必带，`language`/`video_id` 可选（`engine` 仅接受 transcribe-cpp，实际引擎由后端配置决定）→ `{ok, cached, text, language, segments?}`；结果缓存（key=video_id 或音频 SHA-256 前 16 位，命中需引擎标签 transcribe-cpp/\<卡名\> 与语言一致） |
+| POST | /api/asr/jobs | JSON `{url, language?}` 或 multipart `file`（key=音频 SHA-256 前 16 位）提交 → `{ok, id, status, cached}`；边下边转，缓存命中直接 completed |
+| GET | /api/asr/jobs/<id>?after=N | 增量轮询：任务快照 + 第 N 段后新增 `segments` + `segments_total` + `progress{download, transcribe}` + `coverage`；status ∈ queued/downloading/transcribing/completed/failed，failed 带 error |
+| GET | /api/asr/status | 引擎状态（设备列表 / GPU 可用性 / 当前卡） |
 | GET / DELETE | /api/asr/cache | 缓存列表 / 清空 |
-| GET | /api/asr/downloads | 各档位预下载状态（cached=资产齐备；state/progress=手动预下载态；管理页模型卡「下载」按钮数据源） |
-| POST | /api/asr/download | `{engine, tier}` 手动预下载（faster-whisper=hub 双源 snapshot；qwen3-asr=GitHub Releases 自取；moss=hf 双源单文件补拉落 backend/models/），后台线程执行幂等 |
+| GET | /api/asr/cache/<key> | 单条缓存全文（segments/coverage 等；扩展字幕库「从后端导入」详情源） |
+| GET | /api/asr/downloads | 各卡 gguf 预下载状态（键=transcribe-cpp:\<卡名\>；cached=资产就绪；state/progress=手动预下载态） |
+| POST | /api/asr/download | `{engine, name}` 手动预下载（name=卡名；gguf 补拉 hf→hf-mirror 双源落 backend/models/），后台线程执行幂等 |
+| GET / POST | /api/asr/models | 卡片列表（含 installed/is_default/builtin）/ 新增卡（字段 family/gguf/hf_repo/vad/vad_params/max_window_sec/diarize 见 `core/asr_tc.normalize_card`；重名 400 duplicate_name） |
+| PUT / DELETE | /api/asr/models/\<name\> | 改卡 / 删卡；内置卡 409 builtin_card 只读（引导另存为新卡），删选中卡指针回落默认 |
+| POST | /api/asr/models/download/\<name\> | 手动预下载该卡 gguf（管理页卡片「下载」按钮，进行中重复触发幂等） |
 
 OCR：
 

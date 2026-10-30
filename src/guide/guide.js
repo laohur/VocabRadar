@@ -11,8 +11,11 @@
 
 import {
   initLang, setLang, t,
-  LANG_NAMES, UI_LANGS, TRANSLATE_LANGS
+  LANG_NAMES, UI_LANGS
 } from '../lib/i18n.js';
+// 三档语言列表（2026-10-29，用户裁定"只记住小档，其他靠加载"）：
+//   小档内置常量 SMALL_LANGS；中/大档经 SW WF_LANGS 运行时拉 README.md 解析
+import { SMALL_LANGS, WF_TIERS, DEFAULT_WF_TIER } from '../lib/langlists.js';
 import { DEFAULT_ANN_TEMPLATE, BUILD_STAMP, ANN_DEFAULT_STYLE, VANN_DEFAULT_STYLE, SUB_DEFAULT_STYLE } from '../lib/styles.js';
 import { $, m, log, getLangState, setLangState, ownWriteAt } from './shared.js';
 import {
@@ -38,7 +41,7 @@ import { initChHealth, refreshChHealth } from './ch-health.js';
 // LLM_FORMAT_GROUPS：下拉按 API 格式 <optgroup> 分组（免费直连 / 河狸后端 / OpenAI Chat
 //   Completion 格式 / Anthropic Messages 格式），让"要不要账号"一眼可辨
 import {
-  LLM_PROVIDERS, LLM_FORMAT_GROUPS, LLM_DEFAULT_PROVIDER, CHAT_WORD_PROMPT, CHAT_SIDEBAR_PROMPT, LLM_TRANSLATE_PROMPT, getProvider
+  LLM_PROVIDERS, LLM_FORMAT_GROUPS, LLM_DEFAULT_PROVIDER, CHAT_WORD_PROMPT, CHAT_VIDEO_SIDEBAR_PROMPT, CHAT_TEXT_SIDEBAR_PROMPT, LLM_TRANSLATE_PROMPT, getProvider
 } from '../lib/llm.js';
 // 词典装载状态行——ensureReady 幂等（IDB 已构建走投影快通道秒回，
 //   缺数据才就地从源装载 = 更新/安装后引导页静默初始化的点名入口），getDiagState 读装载态。
@@ -133,7 +136,7 @@ function renderLangSelect(selectEl, langs, selected, names) {
   // 20260930 用户令「语言列表的语言自称之前加上两位代码和空格」+ 纠错「释义语言全是英文全称」——
   // 原释义语言传 LANG_NAMES_EN（Chinese/Japanese 英文全称）已撤销，names 参数仅留作个例兜底。
   // 用户令「引导页语言顺序改为两位代码顺序，默认值不变」——仅本页展示按代码字典序排，
-  //   不改 i18n.js UI_LANGS/TRANSLATE_LANGS 的顺序（其余端展示序与 loadSettings 默认值原样）。
+  //   不改 i18n.js UI_LANGS 与档位列表（langlists/WF_LANGS）的顺序（其余端展示序与 loadSettings 默认值原样）。
   const nameOf = names || LANG_NAMES;
   selectEl.innerHTML = '';
   for (const code of [...langs].sort()) {
@@ -144,6 +147,64 @@ function renderLangSelect(selectEl, langs, selected, names) {
     opt.selected = (code === selected);
     selectEl.appendChild(opt);
   }
+}
+
+// === 语言列表档位（2026-10-29 三档数据集，用户裁定"形式不变内容变"） ===
+// langListTier 单键同时决定 目标/释义语言下拉列表内容 与 词频文件档位；
+// 小档内置（SMALL_LANGS），中/大档运行时经 SW WF_LANGS 拉 README.md 解析
+// （"只记住小档，其他靠加载"）。
+let _wfTiers = null;          // WF_LANGS 成功结果缓存 {small:{码:自称},middle:…,large:…}（常驻）
+let _wfTiersPromise = null;   // 在途请求去重
+
+function tierLangMap(tier) {
+  if (_wfTiers && _wfTiers[tier] && Object.keys(_wfTiers[tier]).length) return _wfTiers[tier];
+  return (tier === DEFAULT_WF_TIER) ? SMALL_LANGS : null;   // 中/大档未加载返回 null
+}
+
+// 向 SW 请求三档语言表（失败静默返回 null 可重试；与 SW 端 wfLangsMemoized
+// 失败清缓存口径呼应——成功常驻、失败下次再拉）
+function requestWfTiers() {
+  if (_wfTiersPromise) return _wfTiersPromise;
+  _wfTiersPromise = new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: 'WF_LANGS' }, (r) => {
+        if (chrome.runtime.lastError || !r || !r.ok || !r.tiers) { _wfTiersPromise = null; resolve(null); return; }
+        _wfTiers = r.tiers;
+        resolve(r.tiers);
+      });
+    } catch (e) { _wfTiersPromise = null; resolve(null); }
+  });
+  return _wfTiersPromise;
+}
+
+// 档位下拉：小/中/大三档选项（文案 data-key tierSmall/tierMiddle/tierLarge，见 shared.js）
+function renderTierSelect(selected) {
+  const el = $('langTier');
+  el.innerHTML = '';
+  const labels = { small: m('tierSmall'), middle: m('tierMiddle'), large: m('tierLarge') };
+  for (const tier of WF_TIERS) {
+    const opt = document.createElement('option');
+    opt.value = tier;
+    opt.textContent = labels[tier] || tier;
+    opt.selected = (tier === selected);
+    el.appendChild(opt);
+  }
+}
+
+// 目标/释义两下拉按档位渲染：列表内容=当前档语言表（自称名取 README，兜底 LANG_NAMES）。
+// 中/大档未加载时先以小档列表过渡渲染，WF_LANGS 回来后按当前档重渲染
+// （storage 已选值不受过渡渲染影响——renderLangSelect 只改 option，不写 storage）。
+function renderTierLangSelects(res, tier) {
+  let map = tierLangMap(tier);
+  if (!map) {
+    log('语言列表档位', tier, '列表未加载，先以小档过渡，WF_LANGS 到达后重渲染');
+    requestWfTiers().then((tiers) => {
+      if (tiers && ($('langTier').value || tier) === tier) renderTierLangSelects(res, tier);
+    });
+    map = SMALL_LANGS;
+  }
+  renderLangSelect($('learnLanguage'), Object.keys(map), res.learnLanguage, map);
+  renderLangSelect($('meaningLanguage'), Object.keys(map), res.meaningLanguage, map);
 }
 
 
@@ -388,6 +449,7 @@ async function loadSettings() {
     uiLanguage: 'zh',
     learnLanguage: 'en',
     meaningLanguage: 'zh',
+    langListTier: DEFAULT_WF_TIER,   // 语言列表档位（small/middle/large，2026-10-29 默认小档）
     rankThreshold: 5000,
     annotateOov: false,
     rankThresholdMax: 0,   // 词频范围上界（0=不限制），出厂未设上界
@@ -404,7 +466,8 @@ async function loadSettings() {
     llmModel: '',
     llmApiKey: '',
     chatWordPrompt: CHAT_WORD_PROMPT,
-    chatSidebarPrompt: CHAT_SIDEBAR_PROMPT,
+    chatVideoSubtitlePrompt: CHAT_VIDEO_SIDEBAR_PROMPT,
+    chatTextSidebarPrompt: CHAT_TEXT_SIDEBAR_PROMPT,
     chatContextMaxBytes: 100000,   // 对话上下文字节上限（与出厂 config.json 同值）
     asrLlmProvider: 'local-backend',   // ASR 转写 API 来源（provider id；本地后端免 Key）
     asrLlmModel: 'whisper-1',   // LLM 转写模型（用户自管，有错就报；本地后端忽略此值）
@@ -475,8 +538,10 @@ function updateRankMaxMin() {
 function renderAll(res) {
   // 语言控件（三组统一：代码 + 自称；释义语言原 LANG_NAMES_EN 英文全称口径 20260930 撤销）
   renderLangSelect($('uiLang'), UI_LANGS, res.uiLanguage);
-  renderLangSelect($('learnLanguage'), TRANSLATE_LANGS, res.learnLanguage);
-  renderLangSelect($('meaningLanguage'), TRANSLATE_LANGS, res.meaningLanguage);
+  // 档位下拉 + 目标/释义两下拉（列表内容随 langListTier 档位，2026-10-29 三档数据集）
+  const tier = WF_TIERS.includes(res.langListTier) ? res.langListTier : DEFAULT_WF_TIER;
+  renderTierSelect(tier);
+  renderTierLangSelects(res, tier);
   $('rankThreshold').value = res.rankThreshold;
   // 词频上界：0/缺省=回退到词典词频表上界；词典未就绪时显示 ∞
   const _effMax = (typeof res.rankThresholdMax === 'number' && isFinite(res.rankThresholdMax) && res.rankThresholdMax > 0)
@@ -549,17 +614,23 @@ function renderAll(res) {
   $('llmModel').value = res.llmModel || '';
   $('llmApiKey').value = res.llmApiKey || '';
   $('chatWordPrompt').value = res.chatWordPrompt || CHAT_WORD_PROMPT;
-  $('chatSidebarPrompt').value = res.chatSidebarPrompt || CHAT_SIDEBAR_PROMPT;
+  // 回填侧栏两段（视频字幕 / 正文）：新键空则尝试旧 chatSidebarPrompt 迁移
+  const videoDef = res.chatVideoSubtitlePrompt || res.chatSidebarPrompt || CHAT_VIDEO_SIDEBAR_PROMPT;
+  const textDef = res.chatTextSidebarPrompt || res.chatSidebarPrompt || CHAT_TEXT_SIDEBAR_PROMPT;
+  $('chatVideoSubtitlePrompt').value = videoDef;
+  $('chatTextSidebarPrompt').value = textDef;
   // 对话上下文上限回填（空值显示默认 100000，与 loadSettings 默认/出厂 config.json 对齐）；
-  //   三项对话参数实际生效以 config.json 出厂值为第一优先，回填后异步用出厂值覆盖显示，
+  //   对话参数实际生效以 config.json 出厂值为第一优先，回填后异步用出厂值覆盖显示，
   //   保证"所见 = 实际生效"。
   $('chatContextMaxBytes').value = res.chatContextMaxBytes || 100000;
   readFactoryCfg().then((cfg) => {
     if (!cfg) return;
     const w = cfg.chatWordPrompt;
     if (typeof w === 'string' && w.trim()) $('chatWordPrompt').value = w;
-    const s = cfg.chatSidebarPrompt;
-    if (typeof s === 'string' && s.trim()) $('chatSidebarPrompt').value = s;
+    const sub = cfg.chatVideoSubtitlePrompt;
+    if (typeof sub === 'string' && sub.trim()) $('chatVideoSubtitlePrompt').value = sub;
+    const ts = cfg.chatTextSidebarPrompt;
+    if (typeof ts === 'string' && ts.trim()) $('chatTextSidebarPrompt').value = ts;
     const n = cfg.chatContextMaxBytes;
     if (typeof n === 'number' && n >= 1000) $('chatContextMaxBytes').value = Math.floor(n);
   });
@@ -850,6 +921,16 @@ async function init() {
   $('meaningLanguage').addEventListener('change', (e) => {
     chrome.storage.local.set({ meaningLanguage: e.target.value }, () => log('释义语言=', e.target.value));
   });
+  // 语言列表档位（2026-10-29 三档数据集）：写 storage 单键 langListTier → 两语言下拉
+  //   按新档位列表重渲染（小档同步内置，中/大档经 WF_LANGS 拉取）；state.js 监听同键
+  //   失效词典缓存，词频按新档文件懒重载。
+  $('langTier').addEventListener('change', (e) => {
+    const tier = e.target.value;
+    chrome.storage.local.set({ langListTier: tier }, () => {
+      log('语言列表档位=', tier);
+      chrome.storage.local.get(null, (res) => renderAll(res));
+    });
+  });
   $('rankThreshold').addEventListener('change', (e) => {
     const v = parseInt(e.target.value, 10);
     chrome.storage.local.set({ rankThreshold: isFinite(v) ? v : 5000 }, () => log('词频阈值=', v));
@@ -956,16 +1037,21 @@ async function init() {
   $('llmApiKey').addEventListener('change', (e) => {
     chrome.storage.local.set({ llmApiKey: e.target.value.trim() }, () => log('API Key 已保存（长度', e.target.value.trim().length, '）'));
   });
-  // 对话提示词拆两套（单词类/侧栏），各自独立保存；清空即回落到各自默认常量
+  // 对话提示词拆三套（单词类 / 视频字幕 / 文本正文），各自独立保存；清空即回落到各自默认常量
   $('chatWordPrompt').addEventListener('change', (e) => {
     const v = e.target.value.trim() || CHAT_WORD_PROMPT;
     e.target.value = v;
     chrome.storage.local.set({ chatWordPrompt: v }, () => log('单词类查询提示词=', v));
   });
-  $('chatSidebarPrompt').addEventListener('change', (e) => {
-    const v = e.target.value.trim() || CHAT_SIDEBAR_PROMPT;
+  $('chatVideoSubtitlePrompt').addEventListener('change', (e) => {
+    const v = e.target.value.trim() || CHAT_VIDEO_SIDEBAR_PROMPT;
     e.target.value = v;
-    chrome.storage.local.set({ chatSidebarPrompt: v }, () => log('侧栏提示词=', v));
+    chrome.storage.local.set({ chatVideoSubtitlePrompt: v }, () => log('视频字幕侧栏提示词=', v));
+  });
+  $('chatTextSidebarPrompt').addEventListener('change', (e) => {
+    const v = e.target.value.trim() || CHAT_TEXT_SIDEBAR_PROMPT;
+    e.target.value = v;
+    chrome.storage.local.set({ chatTextSidebarPrompt: v }, () => log('文本正文侧栏提示词=', v));
   });
   // 对话上下文上限（字节，下限 1000；非法输入回落默认 100000）
   $('chatContextMaxBytes').addEventListener('change', (e) => {
@@ -1072,7 +1158,7 @@ async function init() {
       syncMyWordsFromStorage();
     } else if (changes.llmProvider || changes.llmBaseUrl || changes.llmModel
                || changes.llmApiKey
-               || changes.chatWordPrompt || changes.chatSidebarPrompt
+               || changes.chatWordPrompt || changes.chatVideoSubtitlePrompt || changes.chatTextSidebarPrompt
                || changes.asrLlmProvider || changes.asrLlmModel || changes.asrLlmBaseUrl
                || changes.asrLlmApiKey || changes.ocrLlmProvider || changes.ocrLlmBaseUrl || changes.ocrLlmModel
                   || changes.ocrLlmApiKey || changes.translationChannels

@@ -28,7 +28,7 @@ import { rankToStage, getAnnotations, setRankMax, setMyWords } from '../lib/anno
 import { ensureReady } from '../lib/dictionary.js';
 import { getPhonetic } from '../lib/phonetics.js';
 import { translate } from '../lib/translator.js';
-import { TRANSLATE_LANGS, UI_LANGS, LANG_NAMES, t, initLang, setLang, getLang, onLangChange } from '../lib/i18n.js';
+import { UI_LANGS, LANG_NAMES, t, initLang, setLang, getLang, onLangChange } from '../lib/i18n.js';
 // 反思（2026-08-15 第六十四次）：字幕样式类名由元数据生成，避免硬编码白名单漏项
 //   （旧版漏掉 bottom-up-white/big-bottom 等 → 选中样式不生效 → 默认半透明黑底）。
 import { SUBTITLE_TEXT_STYLES, findStyle } from '../lib/styles.js';

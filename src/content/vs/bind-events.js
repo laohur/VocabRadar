@@ -17,7 +17,32 @@
 //       附着于该根的元素，根销毁即随元素卸载，事件不可再达，读取时点等价）。
 // =============================================================================
 
-import { getLang, setLang, t, UI_LANGS, TRANSLATE_LANGS, LANG_NAMES } from '../../lib/i18n.js';
+import { getLang, setLang, t, UI_LANGS, LANG_NAMES } from '../../lib/i18n.js';
+// 2026-10-29 三档语言列表：目标/释义语言下拉按 langListTier 档位渲染
+//   （与引导页 guide.js / popup.js / ws/ui.js 同模式；中/大档经 SW WF_LANGS 运行时加载）
+import { SMALL_LANGS, WF_TIERS, DEFAULT_WF_TIER } from '../../lib/langlists.js';
+
+// WF_LANGS 成功结果缓存与在途请求去重（与 guide.js/popup.js/ws/ui.js 同模式；
+//   content script 生命周期常驻，侧栏重建复用，失败清空允许重试）
+let _wfTiers = null;
+let _wfTiersPromise = null;
+function tierLangMap(tier) {
+  if (_wfTiers && _wfTiers[tier] && Object.keys(_wfTiers[tier]).length) return _wfTiers[tier];
+  return (tier === DEFAULT_WF_TIER) ? SMALL_LANGS : null;   // 中/大档未加载返回 null
+}
+function requestWfTiers() {
+  if (_wfTiersPromise) return _wfTiersPromise;
+  _wfTiersPromise = new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: 'WF_LANGS' }, (r) => {
+        if (chrome.runtime.lastError || !r || !r.ok || !r.tiers) { _wfTiersPromise = null; resolve(null); return; }
+        _wfTiers = r.tiers;
+        resolve(r.tiers);
+      });
+    } catch (e) { _wfTiersPromise = null; resolve(null); }
+  });
+  return _wfTiersPromise;
+}
 import { upsertDeactivateRule } from '../../lib/deactivate.js';
 import { openDiagCenter } from '../diag-window.js';
 import { setOverlayEnabled as overlaySetEnabled, setOverlayBilingual } from '../subtitle-overlay.js';
@@ -90,12 +115,12 @@ export function bindEvents(options = {}) {
   detailBtn.addEventListener('click', () => {
     setDetailMode(detailBtn.classList.toggle('active'));
     log('详略模式:', getDetailMode() ? '详细' : '简略');
-    // 同步到 storage，视频内字幕（subtitle-overlay.js）监听并同步切换注释模式
-    // 视频提示与视频内字幕共用 subtitleDetailMode
-    //   false=侧邻注释（简略），true=详细注释
+    // 同步到 storage，视频内字幕（subtitle-overlay.js）监听并同步切换注释模式。
+    // SSOT（20261029 裁定：一个定义只有一处来源）：场景各自持有唯一 key——
+    //   侧栏=videoSidebarAnnMode、视频叠加=videoOverlayAnnMode；
+    //   废弃兼容键 subtitleDetailMode 不再写入。
     try {
       chrome.storage.local.set({
-        subtitleDetailMode: getDetailMode(),
         videoSidebarAnnMode: getDetailMode() ? 'detail' : 'side',
         videoOverlayAnnMode: getDetailMode() ? 'detail' : 'side'
       });
@@ -297,7 +322,7 @@ export function bindEvents(options = {}) {
   langPanel.addEventListener('click', (e) => e.stopPropagation());
 
   // 填充三种语言下拉菜单选项
-  // 界面语言：UI_LANGS（前10种）；目标/释义语言：TRANSLATE_LANGS（42种）
+  // 界面语言：UI_LANGS（十语，2026-10-29 用户令 zh/en/fr/de/it/ja/ko/pt/ru/es）
   const uiLangSel = _root.querySelector('#beaver-ui-lang');
   const srcLangSel = _root.querySelector('#beaver-learn-lang');
   const tgtLangSel = _root.querySelector('#beaver-meaning-lang');
@@ -306,30 +331,58 @@ export function bindEvents(options = {}) {
   //   释义下拉"统一英文名称"（LANG_NAMES_EN）旧决策撤销。
   // 第517次（用户令"侧栏中的语言顺序改为代码顺序"）：展示序与引导页同口径，
   //   按两位代码字典序排——[...].sort() 只排展示副本，i18n.js 原序与默认值不动。
-  const langLabel = (lang) => (LANG_NAMES[lang] ? `${lang} ${LANG_NAMES[lang]}` : lang);
+  const langLabel = (lang, name) => (name || LANG_NAMES[lang] ? `${lang} ${name || LANG_NAMES[lang]}` : lang);
   for (const lang of [...UI_LANGS].sort()) {
     const opt = document.createElement('option');
     opt.value = lang;
     opt.textContent = langLabel(lang);
     uiLangSel.appendChild(opt);
   }
-  // 填充目标/释义语言选项（42种）
-  for (const lang of [...TRANSLATE_LANGS].sort()) {
-    const opt1 = document.createElement('option');
-    opt1.value = lang;
-    opt1.textContent = langLabel(lang);
-    srcLangSel.appendChild(opt1);
-
-    const opt2 = document.createElement('option');
-    opt2.value = lang;
-    opt2.textContent = langLabel(lang);
-    tgtLangSel.appendChild(opt2);
-  }
-
-  // 从 storage 读取当前语言设置并同步到下拉菜单
-  chrome.storage.local.get({ learnLanguage: 'en', meaningLanguage: 'zh' }, (res) => {
-    srcLangSel.value = res.learnLanguage || 'en';
-    tgtLangSel.value = res.meaningLanguage || 'zh';
+  // 填充目标/释义语言选项：原为 TRANSLATE_LANGS 常量，2026-10-29 三档数据集
+  //   （用户裁定"形式不变内容变""只记住小档，其他靠加载"）改按 langListTier 档位——
+  //   小档同步 SMALL_LANGS；中/大档经 SW WF_LANGS 异步加载，未到达前以小档过渡，
+  //   到达后按当前档重填充（重读 storage 保持选中，不写 storage）；展示序保持代码字典序。
+  const fillTierLangSelects = (map, learn, meaning) => {
+    for (const sel of [srcLangSel, tgtLangSel]) sel.innerHTML = '';
+    for (const lang of Object.keys(map).sort()) {
+      const label = langLabel(lang, map[lang]);
+      const opt1 = document.createElement('option');
+      opt1.value = lang;
+      opt1.textContent = label;
+      srcLangSel.appendChild(opt1);
+      const opt2 = document.createElement('option');
+      opt2.value = lang;
+      opt2.textContent = label;
+      tgtLangSel.appendChild(opt2);
+    }
+    // 已存值不在当前档列表（如从其他档切来）：追加纯码项，保证选中不丢
+    for (const [sel, val] of [[srcLangSel, learn], [tgtLangSel, meaning]]) {
+      if (val && !map[val]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        sel.appendChild(opt);
+      }
+      if (val) sel.value = val;
+    }
+  };
+  // 从 storage 读取当前语言设置并按档位填充
+  chrome.storage.local.get({ learnLanguage: 'en', meaningLanguage: 'zh', langListTier: DEFAULT_WF_TIER }, (res) => {
+    const tier = WF_TIERS.includes(res.langListTier) ? res.langListTier : DEFAULT_WF_TIER;
+    let map = tierLangMap(tier);
+    if (!map) {
+      log('语言列表档位', tier, '列表未加载，先以小档过渡，WF_LANGS 到达后重填充');
+      map = SMALL_LANGS;
+      requestWfTiers().then((tiers) => {
+        if (!tiers || !srcLangSel.isConnected) return;   // 侧栏重建后不写旧 DOM
+        chrome.storage.local.get({ learnLanguage: 'en', meaningLanguage: 'zh', langListTier: DEFAULT_WF_TIER }, (s) => {
+          const nowTier = WF_TIERS.includes(s.langListTier) ? s.langListTier : DEFAULT_WF_TIER;
+          if (nowTier !== tier) return;   // 档位已变，交给当前绑定的填充流程
+          fillTierLangSelects(tierLangMap(nowTier) || SMALL_LANGS, s.learnLanguage, s.meaningLanguage);
+        });
+      });
+    }
+    fillTierLangSelects(map, res.learnLanguage || 'en', res.meaningLanguage || 'zh');
   });
   uiLangSel.value = getLang();
 

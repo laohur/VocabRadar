@@ -23,8 +23,9 @@ import { decode as msgpackDecode } from '../vendor/msgpack-lite.js';
 
 /**
  * 通过 background Service Worker 拉词频数据文件（2026-09-08 HF dataset CDN 化）
- * 背景：词频 small_*.msgpack.gz 不随包，改由 HF dataset 按需拉取（2026-10-26 换源
- *   vocabradar/VocabFreq）。
+ * 背景：词频 data_<tier>/<tier>_<码>.msgpack.gz 不随包，改由 HF dataset 按需拉取
+ *   （2026-10-26 换源 vocabradar/VocabFreq；2026-10-29 升级三档数据集，档位取
+ *   storage.langListTier，默认 small）。
  *   content script 受宿主页面 CSP connect-src 约束（B站/YouTube 等不放行
  *   huggingface.co），须由 SW 代理 fetch（含 files.json SHA-256 校验，见
  *   service-worker.js handleWfFetch；SW 恒为 secure context，crypto.subtle 可用）。
@@ -34,10 +35,10 @@ import { decode as msgpackDecode } from '../vendor/msgpack-lite.js';
  *   场景页面消息恒早于监听器就绪，首次词频拉取必败）。修复：识别该错误延迟 500ms
  *   重试（最多 3 次发送，SW 通常数百 ms 内就绪）；其余错误不重试。
  *   失败日志一律带 HF 完整 URL（用户裁定："网络失败要说是啥链接连不上"）。
- * @param {string} file 相对路径（data/small_xx.msgpack.gz，SW 端正则白名单，防借道 SSRF）
+ * @param {string} file 相对路径（data_<tier>/<tier>_<码>.msgpack.gz，SW 端正则白名单，防借道 SSRF）
  * @returns {Promise<{ok:true,b64:string,sha256:string,bytes:number,kept:number=}|null>} 成功返回
  *   {ok,b64(base64 字符串，页面端 b64ToU8 解码),sha256,bytes,kept(远程 meta.json 词数
- *   基准 languages[lang].kept，SW 端 sha256 校验后顺手取得；meta 不可得时缺省)}，失败返回 null
+ *   基准 tiers.data_<tier>.languages[lang].kept，SW 端 sha256 校验后顺手取得；meta 不可得时缺省)}，失败返回 null
  */
 // HF 数据源 URL（仅日志指路：值恒为 HF 主源，**不代表本次实际请求地址**——实际
 //   fetch 在 SW 端双源回退（huggingface.co → hf-mirror.com，wf.js WF_SOURCES），
@@ -112,12 +113,19 @@ export async function loadWordfreq(lang) {
   //   改经 SW 从 HF dataset 按需拉取（files.json SHA-256 校验在 SW 端）。
   //   2026-10-26 换源 vocabradar/VocabFreq（111 语，自建管线）；数据集语言码与扩展
   //   口径一致（上游已统一用 fil，无需映射），wfInstalled 基线键即数据集码。
-  const file = `data/small_${lang}.msgpack.gz`;
+  //   2026-10-29 升级三档数据集（small 43/middle 347/large 1000 语）。
+  // 三档档位（用户裁定"形式不变内容变"单档位键）：langListTier 同时决定语言下拉
+  //   列表与词频文件档位；此处读档位拼 data_<tier>/<tier>_<码> 路径（state.js 监听
+  //   该键变化失效词典 → _rebuildFromSources 重走本函数拉新档文件）。非法值回退
+  //   small（与 DEFAULT_WF_TIER 口径一致，不猜其他值）。
+  const { langListTier } = await chrome.storage.local.get('langListTier');
+  const tier = (langListTier === 'middle' || langListTier === 'large') ? langListTier : 'small';
+  const file = `data_${tier}/${tier}_${lang}.msgpack.gz`;
   // 第二百四十七次（用户"后台多次拉取词频文件。应当打印地址链接"）：拉取日志带上完整
   //   下载地址（WF_HF_URL+file，与失败日志同口径——网络失败要说明白是啥链接连不上；
-  //   本次为启动日志同样指路）。实际 fetch 在 SW 端双源回退（huggingface.co/hf-mirror.com），
-  //   此处链接为 HF 主源。
-  console.log(`[VocabRadar][dictionary][${_ts()}] 词典缺少 ${lang} 数据，经后台拉取词频源文件: ${file}（指路 URL：${WF_HF_URL + file}，实际源由 SW 端双源回退 huggingface.co/hf-mirror.com 选择）`);
+  //   本次为启动日志同样指路）。实际 fetch 在 SW 端三源回退（镜像→站点→HF，wf.js
+  //   WF_FILE_SOURCES），此处链接为 HF 主源。
+  console.log(`[VocabRadar][dictionary][${_ts()}] 词典缺少 ${lang} 数据，经后台拉取词频源文件: ${file}（指路 URL：${WF_HF_URL + file}，实际源由 SW 端三源回退 镜像/站点/HF 选择）`);
   // 反思（2026-08-05 修正）：拉取可能抛异常（扩展更新后页面未刷新、网络失败等），
   //   未包 try/catch 会导致 loadDictionary reject -> text-hint startHint 中断 -> 文本提示不出现。
   //   修正：失败返回空 Map（所有词按表外处理，不阻塞功能）——fetchWfViaBackground
@@ -125,7 +133,7 @@ export async function loadWordfreq(lang) {
   const r = await fetchWfViaBackground(file);
   if (!r) {
     // 失败原因分两类，以上方 fetchWfViaBackground 日志为准：消息通道错误=零网络请求
-    //   （未到换源环节）；SW 回话 ok:false=双源回退已跑完（error 内含各源链接原因）。
+    //   （未到换源环节）；SW 回话 ok:false=三源回退已跑完（error 内含各源链接原因）。
     console.warn(`[VocabRadar][dictionary][${_ts()}] wordfreq 拉取失败（${file}，失败类型与原因见上方后台拉取日志；指路 URL：${WF_HF_URL + file}），返回空 Map`);
     return new Map();
   }
@@ -226,7 +234,7 @@ export async function loadWordfreq(lang) {
   console.log(`[VocabRadar][dictionary][${_ts()}] wordfreq[${lang}] 构建完成: ${map.size} 词`);
   // 2026-09-09（用户裁定："先校验sha256算文件，再读取后校验词数。从远程的meta拉取的
   //   词数才是正确的"）：sha256 在 SW 端验文件，词数在解码后比对 SW 随包回传的远程
-  //   meta.json kept（languages[lang].kept，随库演进不写死）。不匹配=数据发布事故，
+  //   meta.json kept（tiers.data_<tier>.languages[lang].kept，随库演进不写死）。不匹配=数据发布事故，
   //   弃包返回空 Map 且**不写** wfInstalled 基线（坏 sha 不进基线，等下次对账/更新重拉）。
   //   kept 缺省（SW 端 meta 拉取失败）只告警不阻塞——sha256 已保文件完整性。
   if (r.kept != null) {
@@ -245,10 +253,12 @@ export async function loadWordfreq(lang) {
   // 2026-10-27：基线补记安装来源 src（mirror/site/hf，源自洽裁定"哪个源出来的用
   //   哪个源的校验"）——checkWfUpdates 按同源清单对账，避免站点/HF 清单各自演进时
   //   跨源比对假报更新。
+  // 2026-10-29：基线补记文件路径 file（data_<tier>/<tier>_<码>）——三档升级后更新
+  //   对账按基线 file 查同源清单条目；旧基线无 file 由 checkWfUpdates 标记迁移重建。
   try {
     if (r && r.sha256) {
       const { wfInstalled = {}, wfUpdates = {} } = await chrome.storage.local.get(['wfInstalled', 'wfUpdates']);
-      wfInstalled[lang] = { sha256: r.sha256, bytes: r.bytes || 0, ts: Date.now(), src: r.src || 'mirror' };
+      wfInstalled[lang] = { file, sha256: r.sha256, bytes: r.bytes || 0, ts: Date.now(), src: r.src || 'mirror' };
       delete wfUpdates[lang];
       await chrome.storage.local.set({ wfInstalled, wfUpdates });
       console.log(`[VocabRadar][dictionary][${_ts()}] wordfreq[${lang}] 已记录源版本 sha256=${String(r.sha256).slice(0, 8)}…（源 ${r.src || 'mirror'}，更新轮询基线）`);

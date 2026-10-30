@@ -1,15 +1,16 @@
-"""ASR 端到端任务：URL → yt-dlp 下载 → faster-whisper 逐段转写 → 增量轮询。
+"""ASR 端到端任务：URL → yt-dlp 下载 → transcribe.cpp 卡片转写 → 增量轮询。
 
 设计（第398次，plan-backend 阶段三2，用户裁定）：
 - 交互形态：POST 提交 URL 即返回任务 id；客户端定时轮询 GET ?after=N 取新增
   转写段（带 start/end 时间戳）——下载一段、识别一段、返回一段，不等全部
-  完成。faster-whisper 的 transcribe 返回 (segments生成器, info)，逐段消费
-  逐段可取，是增量协议的技术基础。
-- 引擎锁定 faster-whisper：字幕跟随播放需要时间戳，且只有 whisper 提供生成
-  器（第404次：qwen3-asr 备选整体移除，无时间戳是第三百九十六次不作默认的
-  主因）。复用
-  AsrEngine.ensure_loaded 拿模型，但转写循环自持——core/asr.py 的 transcribe
-  把生成器消费完才返回，不满足增量。
+  完成。
+- 引擎（2026-10-29 用户裁定统一 transcribe.cpp，卡片驱动）：当前卡取
+  asr.model 指针（core/asr_tc.current_card）。卡 vad=on（whisper/qwen3 内置
+  口径）走 VAD 覆盖 + 切窗逐窗转写；卡 vad=off（moss 内置口径）coverage=
+  全片 [0,duration]，同样按时间窗切分逐窗转写（不跑 VAD——固定时长切窗是
+  内存防护而非 VAD 切分，整段单次 run 长音频会 OOM）。两路共用同一转写循环
+  （增量语义 after=N 不变，产出节奏逐窗）。复用 AsrEngine.ensure_loaded 拿
+  句柄，转写循环自持——asr_tc.transcribe_file 同步全量不满足增量。
 - 下载复用 core/ytdl 的 yt-dlp 基础（_ensure_ffmpeg/_base_opts/_extract_info，
   固定 asr 串原生流，PyAV 直解；第442次用户裁定「超过whisper音质的最低音
   质，不知道就最低音质」——worstaudio 取最低码率档，杜绝为转写下大文件）。
@@ -21,14 +22,15 @@
   下载失败时回退 yt-dlp 原生下载老路（_ytdlp_download，语义与原实现一致）。
 - 第437次方案A（用户裁定）：下载音频前先查官方字幕（core.ytdl.subtitles），
   有 cues 秒级直出（segments=官方字幕条目，缓存条目 engine=official），无才
-  走下载+转写——backend 已拿到现成字幕时不再干等慢速 CPU 转写。
+  走下载+转写——backend 已拿到现成字幕时不再干等慢速转写。
 - 并发：转写槽位池（第560次多槽化，默认 4，asr.job_slots 可配）——URL
-  job 与同步 multipart 转写共用同一池，超出者 queued 排队；CPU 单路已近
-  饱和，多槽主要收益在 GPU（cuda）档。任务表同 core/ytdl：内存态，进程
-  重启即清，无持久化。
+  job 与同步 multipart 转写共用同一池，超出者 queued 排队；引擎按模型串行
+  （0.x 一个 Model 仅一个 run 在飞），多槽主要是排队与下载并行收益。任务表
+  同 core/ytdl：内存态，进程重启即清，无持久化。
 - 缓存：读写在本模块（任务生命周期内：创建时查、转写完写；api 层 multipart
   的缓存读写仍归 api/asr.py）。条目格式与现有缓存兼容（ASR_CACHE_DIR，管理
-  界面 cache_list 可见）。命中校验引擎与请求语言（同 api 层语义）。
+  界面 cache_list 可见）。命中校验引擎标签（transcribe-cpp/卡名）与请求语言
+  （同 api 层语义）。
 - 第439次缓存 key 归一化（用户裁定 backend 做）：B 站 URL 带毫秒时间戳类
   跟踪参数（trackid/spm_id_from/vd_source），整 URL SHA 作 key 每次都变、
   缓存永不命中。归一化只留视频身份：B 站路径（已含 BV/av/ep/ss 号）+ query
@@ -37,11 +39,12 @@
 - 第439次覆盖与结果两维度（用户铁律：覆盖时间跟识别结果时间是两个维度，
   禁止混用）：覆盖（job["coverage"]）= VAD 判定有人声、实际送转写的音频
   区间秒值数组，独立记录、随轮询快照下发、写入缓存条目；识别结果段
-  （segments）仅供字幕渲染。转写显式按覆盖区间送（clip_timestamps），
-  不再依赖 vad_filter 内部黑盒——其区间不可记录，BGM 大段误杀即「缺一大段
-  +时间跳跃」且无从补救。主转写后对覆盖空洞（≥ _HOLE_MIN_SEC）补转：
-  vad_filter=False 强制转写 + no_speech_prob 过滤防静音幻觉；补转区间并入
-  覆盖。空洞判定与进度推进只看覆盖维度，绝不以结果段反推覆盖。
+  （segments）仅供字幕渲染。卡 vad=on 按覆盖区间切窗送转写；空洞判定与
+  进度推进只看覆盖维度，绝不以结果段反推覆盖。主转写后对覆盖空洞
+  （≥ _HOLE_MIN_SEC）补转：强制转写 + 通用反幻觉启发过滤防静音幻觉；
+  补转区间并入覆盖。卡 vad=off（moss）：coverage=全片 [0,duration]（不
+  宣称无人声裁剪——引擎原生 framing 自管，无 VAD 边界），空洞补转语义
+  自然不适用（全片已覆盖）。
 - 第440次下载渠道：B 站 URL 优先走 core.bili_api（web API 直取 DASH 音频
   直链，绕过 yt-dlp 页面解析——站方改版即「Unable to extract initial
   state」整链挂死；API 实测无需登录，仅需完整浏览器请求头过 412），失败
@@ -62,8 +65,8 @@
   权开跑时再打一条；下载前打选定参数（B 站 API：vid/p/cid/音质档/直链；
   yt-dlp 直链：format/协议/直链；原生回退：格式串）。
 - 第444次进度里程碑日志改法（用户裁定「asr结果里程碑日志改为每100条输出
-  一条，不再用定时，减轻复杂度」）：第441次的 10s 定时器作废，转写循环内
-  以段计数驱动——每累计 100 段打一条，行带 phase/覆盖秒数/进度百分比/
+  一条，不再用定时，减轻复杂度」——后第560次落地为按识别 5 分钟音频一条，
+  段/窗 end 驱动）：转写循环内驱动，行带 phase/覆盖秒数/进度百分比/
   最近外联动作与 URL（last_net）。
 - 第512次进行中任务复用（单飞）：create/create_file 在磁盘缓存未命中时先查
   任务表，同 cache_key+language 且未终态（queued/downloading/transcribing）
@@ -71,21 +74,23 @@
   排队重转写（旧行为：重提各建一个新 job，在单路信号量后串行整段重来）。
   客户端拿到既有 job id 后首轮轮询（after=0）即取到已转写的全部增量段。
   只复用未终态：failed 允许重提重试，completed 走磁盘缓存命中路径。
-- 第513次活跃度调度与抢占（取代第398次起的 Semaphore(1) FIFO）：转写仍单路
-  （CPU 满载），但放行与让位按「前台活跃度」裁决——job["last_poll"] 由
-  status() 每次轮询刷新，谁被前台读谁就是活跃任务。槽位空出时优先放行
-  _POLL_FRESH_SEC 内被轮询过的等待者（全不活跃回退 FIFO）；运行中任务连续
-  _ABANDON_SEC 无人轮询（页面已关/跳走——用户报障：旧视频任务占死转写路，
-  新视频排队 30 分钟+）且有活跃等待者 → 置 job["cancel"]，管线在下一响应点
-  （阶段边界/逐转写段）中止让位；下载等无逐段响应点的长阶段到下一检查点才
-  生效。被抛弃任务若无人等待则继续跑完（结果照常落缓存，用户回来即命中）。
-- 第560次多槽化（用户裁定「除了下载都改为默认4，可配置」）：单路槽位池扩为
+- 第513次活跃度调度与抢占（取代第398次起的 Semaphore(1) FIFO）：转写槽位
+  放行与让位按「前台活跃度」裁决——job["last_poll"] 由 status() 每次轮询
+  刷新，谁被前台读谁就是活跃任务。槽位空出时优先放行 _POLL_FRESH_SEC 内
+  被轮询过的等待者（全不活跃回退 FIFO）；运行中任务连续 _ABANDON_SEC 无人
+  轮询（页面已关/跳走——用户报障：旧视频任务占死转写路，新视频排队 30 分钟+）
+  且有活跃等待者 → 置 job["cancel"]，管线在下一响应点（阶段边界/逐窗）中止
+  让位；下载等无逐段响应点的长阶段到下一检查点才生效。被抛弃任务若无人
+  等待则继续跑完（结果照常落缓存，用户回来即命中）。
+- 第560次多槽化（用户裁定「除了下载都改为默认4，可配置」）：槽位池扩为
   N 路（asr.job_slots，默认 4，下限 1；put_config 热更即时生效）。第513次
   活跃度遴选与抢占语义不变，仅作用域从「唯一槽」变为「多槽」：满槽才评估
   抢占，每次评估只抢占一个被抛弃任务；放行一个等待者后若有剩余空槽立即
   notify_all 重新遴选（防多等待者多等一个心跳）。同步 multipart 转写
   （api/asr.py 两共享端点）此前无限并发，本次经 hold_sync_slot 纳入同一
   池排队——同步请求无轮询响应点，标 kind=sync 不参与抢占（占位到完成）。
+- 第564次窗口合并：相邻覆盖间隔 < 3s 且合并后 ≤max_window_sec 先并入同窗
+  （切窗逻辑在 asr_tc.split_windows，窗口参数按卡）。
 """
 
 import hashlib
@@ -100,11 +105,9 @@ import time
 import uuid
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 
-from faster_whisper.audio import decode_audio
-from faster_whisper.vad import get_speech_timestamps
-
 import config
 from core import bili_api
+from core import asr_tc
 from core.asr import ASR_CACHE_DIR, _safe_key, engine_tag
 from core.ytdl import (_FMT_FORMAT, _HTTP_HEADERS, _base_opts,
                        _ensure_ffmpeg, _extract_info, parallel_download,
@@ -113,21 +116,12 @@ from core.ytdl import (_FMT_FORMAT, _HTTP_HEADERS, _base_opts,
 log = logging.getLogger(__name__)
 
 # 第439次空洞补转参数：BGM 误杀的空洞 < 30s 不值得一次转写调用（句间停顿、
-#   片头片尾静音常态存在）；补转段 no_speech_prob 高于阈值视为无语音（防
-#   静音段幻觉——vad_filter=False 后 whisper 对无人声区间易产幻觉重复串）。
+#   片头片尾静音常态存在）；补转段过通用反幻觉启发过滤（防静音段幻觉）。
 _HOLE_MIN_SEC = 30
-_NO_SPEECH_PROB = 0.6
-
-# 第564次窗口合并：相邻覆盖间隔 < 此值且合并后 ≤max_sec 先并入同窗——每窗
-#   一拉子进程，合并摊薄模型冷载（~0.55s/次）。VAD min_silence 默认 2s +
-#   两端 speech_pad 400ms，残留间隔 ≥1.2s；取 3s 可并掉停顿 ≤3.8s 的相邻
-#   utterance。更长停顿不合：窗内静音越久幻觉面越大，且跨 max_sec 会回切
-#   能量谷、反而可能切在词中。
-_WINDOW_MERGE_GAP = 3.0
 
 
 def _looks_hallucinated(text):
-    """通用反幻觉启发（fw 之外引擎的补转过滤，评审 2026-10 §1.4）：
+    """通用反幻觉启发（空洞补转的过滤，评审 2026-10 §1.4）：
     空文本/单字符复读（"啊啊啊啊"）/同字高占比重复串判为幻觉。"""
     t = re.sub(r"\s+", "", text)
     if not t:
@@ -617,50 +611,72 @@ def _pipeline_file(job, asr_engine):
 
 
 def _transcribe(job, asr_engine, audio_path, video_id=None):
-    """转写共用段（URL/文件两源）：逐段消费生成器、增量可见、完成写缓存。
+    """转写共用段（URL/文件两源）：逐窗/整段消费、增量可见、完成写缓存。
 
     第439次（用户铁律：覆盖时间与识别结果时间是两个维度，禁止混用）：
-    独立跑 silero VAD 拿覆盖真值（coverage），显式按覆盖区间送转写，
-    进度按覆盖区间推进；空洞判定只看覆盖维度，绝不以结果段时间反推覆盖。
-    多引擎（评审 2026-10 §2）：faster-whisper 保留 clip_timestamps 专用
-    零回归路径（生成器逐段）；qwen3-asr/moss 走引擎中立窗口化批量循环
-    （逐窗追加段，增量语义 after=N 不变，产出节奏「逐段」→「逐窗」）。
+    覆盖（coverage）= VAD 判定有人声、实际送转写的音频区间秒值数组，独立
+    记录随轮询下发；识别结果段仅供字幕渲染；空洞判定与进度推进只看覆盖
+    维度，绝不以结果段反推覆盖。
+    2026-10-29 统一 transcribe.cpp 卡片驱动（core/asr_tc）：
+    - 卡 vad=on（whisper/qwen3 内置口径）：silero VAD 出覆盖真值 → 切窗
+      （≤卡 max_window_sec）逐窗转写（引擎中立循环，增量语义 after=N 不变）；
+      空洞补转照旧（通用反幻觉启发过滤）。
+    - 卡 vad=off（moss 内置口径）：coverage=全片 [0,duration]（不宣称无人声
+      裁剪——无 VAD 边界），按时间均分切窗（≤卡 max_window_sec）逐窗转写；
+      无 VAD 边界 → 空洞补转语义不适用（全片已覆盖）。固定时长切窗是内存
+      防护而非 VAD 切分（整段单次 run 长音频会 OOM，见 2026-10-29 教训）。
     """
     job["status"] = "transcribing"
     _phase(job, "transcribing")  # 第441次：阶段打点（快照）
     _check_cancel(job)  # 第513次：模型加载前响应点（避免为已取消任务加载模型）
     handle, engine = asr_engine.ensure_loaded()
-    # 一次解码供 VAD 与转写共用（transcribe 传 numpy 跳过二次解码）；
-    #   16kHz float32 单声道，1h 音频约 230MB，与模型开销同量级可接受。
-    audio = decode_audio(audio_path, sampling_rate=16000)
+    card = handle.card
+    # 一次解码供 VAD 与转写共用；16kHz float32 单声道，1h 音频约 230MB，
+    #   与模型开销同量级可接受。
+    audio = asr_tc.decode_audio_16k(audio_path)
     _check_cancel(job)
-    # 第439次：独立 VAD 取覆盖真值（与 vad_filter=True 同为 silero 默认参数，
-    #   但区间可记录可下发）。VAD 判定无人声的区间不在覆盖内，主转写跳过。
-    speeches = get_speech_timestamps(audio, sampling_rate=16000)
-    _check_cancel(job)
-    coverage = [[round(sp["start"] / 16000, 3), round(sp["end"] / 16000, 3)]
-                for sp in speeches]
-    job["coverage"] = coverage  # 整体赋值；后续更新一律整体替换（快照并发安全）
-    covered_total = sum(b - a for a, b in coverage)
     duration = len(audio) / 16000
     job["duration"] = round(duration, 3)  # 第440次：真实解码时长入 job，随缓存条目落盘
-    log.info("ASR 任务 %s VAD 覆盖：%d 区间 %.1fs / 音频 %.1fs（引擎 %s）",
-             job["id"], len(coverage), covered_total, duration, engine)
-    if not coverage:
-        log.info("ASR 任务 %s 全程未检出人声，跳过转写，直接补转空洞", job["id"])
-    elif engine == "faster-whisper":
-        _fw_segments_iter(job, handle, audio, coverage, covered_total)
-    else:
+    language = job["language"] or None
+    if card["vad"] == "on":
+        # VAD 覆盖真值（参数按卡）：VAD 判定无人声的区间不在覆盖内，主转写跳过
+        coverage = asr_tc.vad_coverage(audio, card.get("vad_params"))
+        _check_cancel(job)
+        job["coverage"] = coverage  # 整体赋值；后续更新一律整体替换（快照并发安全）
+        covered_total = sum(b - a for a, b in coverage)
+        log.info("ASR 任务 %s VAD 覆盖：%d 区间 %.1fs / 音频 %.1fs（卡 %s）",
+                 job["id"], len(coverage), covered_total, duration, card["name"])
+        if not coverage:
+            log.info("ASR 任务 %s 全程未检出人声，跳过主转写，直接补转空洞", job["id"])
         _windowed_segments(job, handle, audio, coverage, covered_total,
-                           language=job["language"] or None)
-    # 第439次空洞补转：VAD 误判无人声的长间隙（BGM 重人声轻的营销号视频
-    #   常态）强制转写一遍，补转区间并入覆盖——先补转再写缓存，缓存条目
-    #   的覆盖必为终值。
-    _fill_holes(job, handle, engine, audio, coverage, language=job["language"] or None)
+                           language=language)
+        # 空洞补转：VAD 误判无人声的长间隙（BGM 重人声轻的营销号视频常态）
+        #   强制转写一遍，补转区间并入覆盖——先补转再写缓存，缓存条目的
+        #   覆盖必为终值。
+        _fill_holes(job, handle, audio, coverage, language=language)
+    else:
+        # 卡 vad=off（moss 内置口径）：coverage=全片 [0,duration]（不宣称
+        #   无人声裁剪——无 VAD 边界），按时间均分切窗（≤卡 max_window_sec）
+        #   逐窗转写。2026-10-29 OOM 教训：1592s 整段单次 run 在 Vulkan 上
+        #   out of memory（status 7，prefill 序列长度受限）——固定时长切窗
+        #   是内存防护，不是 VAD 切分（用户裁定 moss 默认不用 VAD 不受影响：
+        #   窗界与人声无关，静音照送）。注意 diarize 卡跨窗 speaker id 可能
+        #   不一致（每次 run 独立聚类），长音频分离标签仅供参考。
+        coverage = [[0.0, round(duration, 3)]]
+        job["coverage"] = coverage
+        log.info("ASR 任务 %s 无 VAD 时间窗切分（卡 %s vad=off，全片覆盖）："
+                 "音频 %.1fs", job["id"], card["name"], duration)
+        _windowed_segments(job, handle, audio, coverage, duration,
+                           language=language)
+    # 检测语言：引擎 run 顺带结果（moss 不支持检测返回空串，不覆盖已有值）
+    if not job.get("detected_language"):
+        job["detected_language"] = handle.last_language or None
     job["progress"]["transcribe"] = 100
     if _cache_enabled():
         if job.get("source") == "file":
-            _cache_put_key(job.get("cache_key"), job)
+            # 文件源无 video_id（key 为内容 SHA），engine 必须显式传——曾漏传
+            # 写成空串，重传比对引擎标签失配、缓存永不命中（2026-10-29 修复）。
+            _cache_put_key(job.get("cache_key"), job, engine=job["engine"])
         else:
             _cache_put(job, video_id)
     job["status"] = "completed"
@@ -669,131 +685,65 @@ def _transcribe(job, asr_engine, audio_path, video_id=None):
              job["detected_language"])
 
 
-def _fw_segments_iter(job, model, audio, coverage, covered_total):
-    """faster-whisper 专用主转写循环（clip_timestamps 全覆盖清单一次送入，
-    生成器逐段产出——接口 fw 专属，零回归保留）。"""
-    # clip_timestamps（秒成对序列）：只转写覆盖区间，时间戳由 faster-whisper
-    #   内部映射回原时间轴，绝对秒直出与 vad_filter 时代一致。
-    clips = ",".join(f"{a:.3f},{b:.3f}" for a, b in coverage)
-    segs_iter, tinfo = model.transcribe(audio,
-                                        language=job["language"] or None,
-                                        clip_timestamps=clips,
-                                        vad_filter=False)
-    job["detected_language"] = tinfo.language
-    # 里程碑打印（用户裁定：由每 100 段改为每识别 5 分钟音频打一条）：
-    #   按识别产出的全局音频时间（段 end）驱动，next_log_mark 为下一阈值
-    next_log_mark = 300.0
-    for s in segs_iter:  # 生成器：识别一段、追加一段，轮询端即刻可见
-        if job.get("cancel"):  # 第513次：逐段响应点（抢占让位的最快出口）
-            raise _JobCancelled()
-        seg = {"start": round(s.start, 3), "end": round(s.end, 3),
-               "text": s.text.strip()}
-        job["segments"].append(seg)
-        # 进度按覆盖区间推进：段 end 越过区间终点即计该区间完成
-        #   （段 end 只是转写位置指示，不用于覆盖计算）。
-        _advance_progress(job, coverage, s.end)
-        # 里程碑（每识别 5 分钟音频一条）：段 end 越过下一阈值即打印。
-        #   用 while 而非 if，防止单段跨越多个 5 分钟时漏打
-        while s.end >= next_log_mark:
-            done = sum(b - a for a, b in
-                       coverage[:_count_done(coverage, s.end)])
-            net = job.get("last_net") or {}
-            log.info("ASR 任务 %s 转写进度：%.1fs/%.1fs 覆盖（%d%%）%d 段 已识别%.0f分钟 外联=%s",
-                     job["id"], done, covered_total,
-                     job["progress"]["transcribe"], len(job["segments"]),
-                     next_log_mark / 60,
-                     ("%s %s" % (net.get("action"), net.get("url", "")))
-                     if net else "无")
-            next_log_mark += 300.0
-
-
-def _count_done(coverage, end):
-    """覆盖区间推进计数：段/窗 end 越过区间终点即计该区间完成（返回完成区间数）。"""
-    ci = 0
-    while ci < len(coverage) and end >= coverage[ci][1] - 0.01:
-        ci += 1
-    return ci
-
-
 def _advance_progress(job, coverage, end):
-    """进度按覆盖区间推进（段/窗 end 只是转写位置指示，不用于覆盖计算）。"""
-    done = sum(b - a for a, b in coverage[:_count_done(coverage, end)])
+    """进度按覆盖时间比例推进（段/窗 end 只是转写位置指示，不用于覆盖
+    计算）：end 已越过的覆盖时长 ÷ 总覆盖时长。曾按「整区间完成」计数，
+    vad=off 全片单区间时全程 0%、末窗才跳 100%，故改时间比例（区间内
+    按已越过秒数计）。"""
+    done = sum(max(0.0, min(end, b) - a) for a, b in coverage)
     total = sum(b - a for a, b in coverage)
     if total:
         job["progress"]["transcribe"] = round(done / total * 100)
 
 
-def _split_windows(coverage, audio, sr=16000, max_sec=60.0):
-    """覆盖区间 → 转写窗口：相邻间隔 < _WINDOW_MERGE_GAP 且合并后 ≤max_sec
-    先并入同窗（第564次，摊薄每窗一拉的子进程/模型冷载）；≤max_sec 的区间
-    原样；超长区间按能量谷二分（silero utterance 级区间通常 <30s，罕见超长
-    如长段连续讲话——切在中部附近最安静处，避免切在词中间）。"""
-    import numpy as np
-    frames = max(1, len(audio) // (sr // 10))  # 100ms 帧粒度
-    rms = None
-    win = sr // 10
-    if len(audio) >= win:
-        n = len(audio) // win
-        rms = np.sqrt((audio[:n * win].reshape(n, win) ** 2).mean(axis=1))
-    cov = []
-    for a, b in coverage or []:
-        if cov and a - cov[-1][1] < _WINDOW_MERGE_GAP \
-                and b - cov[-1][0] <= max_sec:
-            cov[-1] = (cov[-1][0], b)
-        else:
-            cov.append((a, b))
-    out = []
-    for a, b in cov:
-        if b - a <= max_sec:
-            out.append((a, b))
-            continue
-        # 贪心切分：目标窗 max_sec，落点在前 0.7–1.0 倍目标窗内取能量谷
-        pos = a
-        while b - pos > max_sec:
-            target = pos + max_sec
-            lo_f, hi_f = int((pos + max_sec * 0.7) * 10), int(target * 10)
-            cut = target
-            if rms is not None and hi_f > lo_f:
-                lo_f = min(max(lo_f, 0), len(rms) - 1)
-                hi_f = min(max(hi_f, lo_f + 1), len(rms))
-                cut = (lo_f + int(np.argmin(rms[lo_f:hi_f]))) / 10.0
-            out.append((pos, cut))
-            pos = cut
-        if b - pos > 0.01:
-            out.append((pos, b))
-    return out
-
-
 def _windowed_segments(job, handle, audio, coverage, covered_total, language=None):
-    """引擎中立窗口化批量循环（qwen3-asr/moss）：逐窗调
-    handle.transcribe_window，段绝对时间直出，逐窗追加（after=N 增量语义
-    不变，轮询端按窗可见）。产出节奏「逐段」→「逐窗」。"""
-    windows = _split_windows(coverage, audio)
-    log.info("ASR 任务 %s 窗口化转写：%d 覆盖区间 → %d 窗（引擎中立路径）",
-             job["id"], len(coverage), len(windows))
+    """引擎中立窗口化批量循环（vad=on 卡）：切窗（asr_tc.split_windows，
+    窗上限按卡 max_window_sec）逐窗调 handle.transcribe_window，段绝对时间
+    直出，逐窗追加（after=N 增量语义不变，轮询端按窗可见）。"""
+    max_sec = handle.card.get("max_window_sec") or 60.0
+    windows = asr_tc.split_windows(coverage, audio, max_sec=max_sec)
+    log.info("ASR 任务 %s 窗口化转写：%d 覆盖区间 → %d 窗（卡 %s，窗上限 %.0fs）",
+             job["id"], len(coverage), len(windows), handle.card["name"], max_sec)
     next_log_mark = 300.0
     for a, b in windows:
         _check_cancel(job)  # 逐窗响应点（抢占让位出口；窗内不可中断）
+        # 第572次方案A（用户裁定）：主窗失败重试一次。原实现单窗失败静默
+        #   continue 留空洞，注释宣称「补转阶段会再试一次」——但补转只管
+        #   VAD 空洞（≥30s 的覆盖间隙，_fill_holes），主窗属覆盖内区间，
+        #   永不进补转 → 失败窗口整段缺字仍照常写缓存标 completed，重提
+        #   命中坏缓存，永不自愈。修法：重试一次仍败 → 抛异常走
+        #   _pipeline_url/_pipeline_file 统一 failed 收场（缓存写在
+        #   _transcribe 末尾，异常自然跳过，坏缓存不落盘；第512次 failed
+        #   可重提重试）。
         try:
             segs = handle.transcribe_window(audio, 16000, a, b, language=language)
         except Exception as e:
-            # 单窗失败不废整个任务：记日志留空洞（补转阶段会再试一次）
-            log.warning("ASR 任务 %s 窗口转写失败 %.1f-%.1fs：%s",
+            log.warning("ASR 任务 %s 窗口转写失败 %.1f-%.1fs，重试一次：%s",
                         job["id"], a, b, e)
-            continue
+            try:
+                segs = handle.transcribe_window(audio, 16000, a, b, language=language)
+            except Exception as e2:
+                raise RuntimeError(
+                    f"窗口转写失败 {a:.1f}-{b:.1f}s（重试后仍败）:{e2}") from e2
         for s in segs:
             if job.get("cancel"):
                 raise _JobCancelled()
             seg = {"start": round(s["start"], 3), "end": round(s["end"], 3),
                    "text": (s.get("text") or "").strip()}
-            # 说话人透传（方案 D）：仅 moss 返回可选 speaker（int ≥0），
-            #   其余引擎无该键，快照/缓存按原样序列化自然兼容
+            # 说话人透传（方案 D）：仅 diarize=on 卡返回可选 speaker（int ≥0），
+            #   其余卡无该键，快照/缓存按原样序列化自然兼容
             if isinstance(s.get("speaker"), int) and s["speaker"] >= 0:
                 seg["speaker"] = s["speaker"]
-            # 第564次：合并窗含静音间隙，主路径与补转同口径过通用启发
-            #   （评审 2026-10 §1.4），压静音段幻觉
+            # 合并窗含静音间隙，过通用反幻觉启发（评审 2026-10 §1.4），
+            #   压静音段幻觉
             if seg["text"] and not _looks_hallucinated(seg["text"]):
-                job["segments"].append(seg)
+                # 第573次：跨段连续重复合并——归一同文且时间相邻并入尾段
+                #   不追加（主窗按时间序到达，尾段即时间前邻；只增不改已发
+                #   段，after=N 增量协议不受影响，尾段 end 延伸由前端
+                #   appendASRSubtitle 兜底）
+                if not (job["segments"]
+                        and asr_tc.try_merge_seg(job["segments"][-1], seg)):
+                    job["segments"].append(seg)
         _advance_progress(job, coverage, b)
         while b >= next_log_mark:
             net = job.get("last_net") or {}
@@ -821,13 +771,12 @@ def _coverage_holes(coverage, duration):
     return holes
 
 
-def _fill_holes(job, handle, engine, audio, coverage, language=None):
-    """第439次空洞补转：对覆盖空洞逐段强制转写；无论转出与否，补转区间
+def _fill_holes(job, handle, audio, coverage, language=None):
+    """空洞补转：对覆盖空洞逐段强制转写；无论转出与否，补转区间
     并入覆盖（送过识别即覆盖）。覆盖只在结束时整体替换一次（快照并发安全）。
     补转段追加在主转写段之后（到达序≠时间序）：轮询批内排序与缓存条目
     排序已由第436/437次机制兜住，无需在此重排本体。
-    反幻觉过滤分引擎：fw 用专属 no_speech_prob；qwen3/moss 走通用启发
-    （空文本/连续重复串——评审 2026-10 §1.4）。"""
+    反幻觉过滤走通用启发（空文本/连续重复串——评审 2026-10 §1.4）。"""
     _phase(job, "filling-holes")  # 第441次：阶段打点（快照）
     holes = _coverage_holes(coverage, len(audio) / 16000)
     if not holes:
@@ -837,43 +786,33 @@ def _fill_holes(job, handle, engine, audio, coverage, language=None):
              ", ".join(f"{a:.0f}-{b:.0f}s" for a, b in holes))
     added = 0
     for a, b in holes:
-        _check_cancel(job)  # 第513次：逐空洞响应点
-        if engine == "faster-whisper":
-            segs_iter, _ = handle.transcribe(audio, language=language,
-                                             clip_timestamps=f"{a:.3f},{b:.3f}",
-                                             vad_filter=False)
-            for s in segs_iter:
-                if job.get("cancel"):  # 第513次：逐段响应点
-                    raise _JobCancelled()
-                if s.no_speech_prob > _NO_SPEECH_PROB or not s.text.strip():
-                    continue  # 静音段幻觉过滤：no_speech 概率高或空文本不收
-                job["segments"].append({"start": round(s.start, 3),
-                                        "end": round(s.end, 3),
-                                        "text": s.text.strip()})
-                added += 1
-        else:
-            try:
-                segs = handle.transcribe_window(audio, 16000, a, b,
-                                                language=language)
-            except Exception as e:
-                log.warning("ASR 任务 %s 补转失败 %.1f-%.1fs：%s",
-                            job["id"], a, b, e)
+        _check_cancel(job)  # 逐空洞响应点
+        try:
+            segs = handle.transcribe_window(audio, 16000, a, b,
+                                            language=language)
+        except Exception as e:
+            log.warning("ASR 任务 %s 补转失败 %.1f-%.1fs：%s",
+                        job["id"], a, b, e)
+            continue
+        for s in segs:
+            if job.get("cancel"):
+                raise _JobCancelled()
+            text = (s.get("text") or "").strip()
+            # 通用幻觉过滤：空文本、近重复串（同字重复/同句复读）不收
+            if not text or _looks_hallucinated(text):
                 continue
-            for s in segs:
-                if job.get("cancel"):
-                    raise _JobCancelled()
-                text = (s.get("text") or "").strip()
-                # 通用幻觉过滤：空文本、近重复串（同字重复/同句复读）不收
-                if not text or _looks_hallucinated(text):
-                    continue
-                fill = {"start": round(float(s["start"]), 3),
-                        "end": round(float(s["end"]), 3),
-                        "text": text}
-                # 说话人透传（方案 D）：与主路径同口径，可选字段语义
-                if isinstance(s.get("speaker"), int) and s["speaker"] >= 0:
-                    fill["speaker"] = s["speaker"]
+            fill = {"start": round(float(s["start"]), 3),
+                    "end": round(float(s["end"]), 3),
+                    "text": text}
+            # 说话人透传（方案 D）：与主路径同口径，可选字段语义
+            if isinstance(s.get("speaker"), int) and s["speaker"] >= 0:
+                fill["speaker"] = s["speaker"]
+            # 第573次：同文时间相邻并入尾段（补转段到达序≠时间序，尾段比对
+            #   是保守近似——宁可漏并，前端 appendASRSubtitle 兜底）
+            if not (job["segments"]
+                    and asr_tc.try_merge_seg(job["segments"][-1], fill)):
                 job["segments"].append(fill)
-                added += 1
+            added += 1
     job["coverage"] = sorted(coverage + [[a, b] for a, b in holes])
     if added:
         log.info("ASR 任务 %s 空洞补转出 %d 段", job["id"], added)
@@ -984,12 +923,11 @@ def _cache_key(url):
     return f"{h}-{p_seg or 'root'}-{hashlib.sha256(norm.encode('utf-8')).hexdigest()[:8]}"
 
 
-def _cache_get_key(key, language, tag=None):
+def _cache_get_key(key, language, tag):
     """按现成 key 读缓存（第409次：文件任务用内容 SHA-256 做 key）。
 
-    引擎粒度复用（多引擎评审 2026-10）：tag=None 时旧语义（放行 faster-whisper
-    与 official）；给 tag 时条目须同 tag——official（官方字幕直出）恒放行
-    （来源无关引擎），其余引擎/档位不同即不复用。"""
+    引擎粒度复用：条目须同 tag（transcribe-cpp/卡名，换卡即失效）——
+    official（官方字幕直出）恒放行（来源无关引擎）。语言不同不复用。"""
     try:
         with open(os.path.join(ASR_CACHE_DIR, _safe_key(key) + ".json"),
                   "r", encoding="utf-8") as f:
@@ -997,13 +935,8 @@ def _cache_get_key(key, language, tag=None):
     except (OSError, ValueError):
         return None
     eng = data.get("engine")
-    if eng == "official":
-        pass  # 官方字幕直出（第437次），与当前引擎无关恒放行
-    elif tag is not None:
-        if eng != tag:
-            return None  # 引擎/档位不同不复用（同 api 层语义）
-    elif eng not in ("faster-whisper", "official"):
-        return None
+    if eng != "official" and eng != tag:
+        return None  # 引擎/档位不同不复用（同 api 层语义）
     if language and data.get("req_language") != language:
         return None
     if not data.get("segments"):
@@ -1024,10 +957,13 @@ def _cache_put_official(job, video_id):
 
 
 def _cache_put_key(key, job, video_id=None, engine=None):
+    # engine 必传（无默认值）：条目按引擎标签命中校验，空串条目永不命中——
+    #   曾靠 "" 默认值掩盖了文件源漏传的调用点，2026-10-29 改强制显式。
+    assert engine is not None, "cache_put_key 需显式 engine（transcribe-cpp/<卡> 或 official）"
     entry = {
         "key": key,
         "video_id": video_id,
-        "engine": engine or "faster-whisper",
+        "engine": engine,
         "req_language": job["language"],
         "ts": int(time.time()),
         # 第440次：条目去 text（唯一消费方管理页 preview 改从 segments 拼，

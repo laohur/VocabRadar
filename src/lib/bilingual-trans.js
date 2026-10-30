@@ -10,12 +10,19 @@
 //   translate()（小写化+词典缓存按 word|lang 主键，整句必污染缓存）。
 // 并发闸：懒注释布防一次 fire 近百行（NEAR 60 + HEAD 40），直发渠道无队列
 //   会瞬间并发打满外部端点（429/封禁风险）——3 路并发 + FIFO 队列串出。
-// 缓存：Map<原文, 译文|null>（null=失败/超时/同文回显——本会话同句不重试）；
-//   语言对（learnLanguage→meaningLanguage）变化整表作废（storage 监听本模块
-//   自持，调用方只管各自的重渲染）。
+// 缓存：两层（第570次用户裁定"非单词翻译也应当缓存，30天过期"）——
+//   L1 会话 Map<原文, 译文|null>（null=失败/超时/同文回显——本会话同句不重试；
+//   上限 500 超出整表清空）；L2 持久缓存 s_sent（sent-trans-cache.js 经 SW 落
+//   beaver-dict，键 `src|tgt|原文`，单条 30 天过期，只存成功译文）——L1 未命中先查
+//   L2（命中回填 L1），渠道成功后异步回写 L2，重启浏览器/换页后同句秒回。
+//   语言对（learnLanguage→meaningLanguage）变化 L1 整表作废（storage 监听本模块
+//   自持，调用方只管各自的重渲染）；L2 键自带语言对，旧对条目自然过期无需清。
 // ============================================================
 import { sendMessage } from './translator/online-channels.js';
 import { getTransChannels } from './translator.js';
+import { sentGetCached, sentPutCached } from './sent-trans-cache.js';
+// 第573次：L2 句缓存命中仍过失控检测（历史脏缓存读侧判废，渠道成功后回写自愈）
+import { isRunawayText } from './runaway.js';
 
 const TRANS_CACHE_MAX = 500;      // 缓存上限（超出整表清空——字幕语料单集远小于此）
 const MAX_CONCURRENT = 3;         // 并发闸：在途整句翻译上限
@@ -51,6 +58,16 @@ export function fetchBilingualTrans(text) {
 }
 
 async function _doFetch(key) {
+  // L2 持久缓存先行（30 天内同句跨会话/跨帧命中，回填 L1 后秒回；
+  //   第573次：失控缓存按未命中处理，不阻断走渠道）
+  try {
+    const hit = await sentGetCached(_learn || 'en', _meaning || 'zh', key);
+    if (hit && !isRunawayText(hit, key)) {
+      if (_cache.size >= TRANS_CACHE_MAX) _cache.clear();
+      _cache.set(key, hit);
+      return hit;
+    }
+  } catch (_) { /* 持久缓存读失败不阻断，走渠道 */ }
   let out = null;
   try {
     const resp = await sendMessage({
@@ -68,6 +85,8 @@ async function _doFetch(key) {
   }
   if (_cache.size >= TRANS_CACHE_MAX) _cache.clear();
   _cache.set(key, out);
+  // 渠道成功异步回写 L2（仅成功译文；失败不落持久缓存）
+  if (out) sentPutCached(_learn || 'en', _meaning || 'zh', key, out);
   return out;
 }
 

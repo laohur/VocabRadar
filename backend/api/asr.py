@@ -1,5 +1,6 @@
 """ASR API：/api/asr/transcribe（含缓存）、/v1/audio/transcriptions（OpenAI 兼容薄壳）、
-/api/asr/cache（列表/清空）、/api/asr/status、/api/asr/downloads + /download（预下载）。"""
+/api/asr/cache（列表/清空）、/api/asr/status、/api/asr/downloads + /download（预下载）、
+/api/asr/models（transcribe.cpp 卡片 CRUD，api/cards.py 通用流程）。"""
 
 import hashlib
 import json
@@ -10,15 +11,17 @@ import time
 
 from flask import Blueprint, current_app, jsonify, request
 
+from api import cards  # 模型卡片 CRUD 共用件（llm/translate_llm/asr 同构）
 from core.asr import (ASR_CACHE_DIR, ASR_ENGINES, _safe_key, cache_clear,
                       cache_list, downloads_status, engine_tag, start_download)
 from core import asr_job
+from core.asr_tc import normalize_card  # listing 能力快照补全（diarize_capable）
 
 log = logging.getLogger(__name__)  # 第446次：同步转写完成日志（视频任务路径已有，此处此前缺失）
 
 bp = Blueprint("asr", __name__)
 
-_VALID_ENGINES = ASR_ENGINES  # 请求级 engine 参数校验（实际引擎由后端配置决定）
+_VALID_ENGINES = ASR_ENGINES  # 请求级 engine 参数校验（实际引擎由后端配置决定）；2026-10-29 统一 transcribe.cpp 单值
 
 
 @bp.get("/api/asr/status")
@@ -29,22 +32,64 @@ def asr_status():
 
 @bp.get("/api/asr/downloads")
 def asr_downloads():
-    """各档位预下载状态（cached=资产已齐备；state/progress=手动预下载态，
-    管理页模型卡「下载」按钮的数据源）。"""
+    """各卡预下载状态（cached=卡 gguf 已就绪；state/progress=手动预下载态，
+    管理页模型卡「下载」按钮的数据源；键 = transcribe-cpp:<卡名>）。"""
     return jsonify({"ok": True, "downloads": downloads_status()})
 
 
 @bp.post("/api/asr/download")
 def asr_download():
-    """手动预下载：{engine, tier} → 后台线程拉取，立即返回状态快照
-    （fw=hub 双源 snapshot；qwen3=GitHub Releases 自取；moss=hf 单文件双源
-    补拉，落 backend/models/）。"""
+    """手动预下载：{engine, name} → 后台线程拉取卡 gguf 进 backend/models/，
+    立即返回状态快照（2026-10-29 统一 transcribe.cpp；name=卡名）。"""
     body = request.get_json(silent=True) or {}
     try:
-        st = start_download(body.get("engine"), body.get("tier"))
+        st = start_download(body.get("engine"), body.get("name"))
     except ValueError as e:
         return jsonify({"ok": False, "error": "bad_request", "message": str(e)}), 400
     return jsonify({"ok": True, "download": st})
+
+
+# ---------------------------------------------------------------------------
+# transcribe.cpp 模型卡片（asr.cards，字段 family/gguf/hf_repo/vad/…见
+# core/asr_tc.normalize_card；name=唯一 ID，选择指针 asr.model）。增改删与
+# 内置卡保护走 api/cards.py 通用流程（normalize 的 asr 分支在彼处）。
+# ---------------------------------------------------------------------------
+
+
+@bp.get("/api/asr/models")
+def list_asr_cards():
+    cfg = current_app.config["CFG"].get("asr", {})
+    items = cards.listing("asr", "asr", (cfg.get("model") or "").strip())
+    # 能力快照补全（2026-10-29）：diarize_capable 按家族表强制重算覆盖——
+    # 旧自定义卡（快照键入库前建的）补缺，手改 config 伪造的假能力在此
+    # 校正；坏卡（normalize 不过）保持原样不拦展示（add/update 入口拦新卡）。
+    for d in items:
+        try:
+            d["diarize_capable"] = normalize_card(d)["diarize_capable"]
+        except ValueError:
+            pass
+    return jsonify({"ok": True, "cards": items})
+
+
+@bp.post("/api/asr/models")
+def add_asr_card():
+    return cards.add("asr", request.get_json(silent=True))
+
+
+@bp.put("/api/asr/models/<path:name>")
+def update_asr_card(name):
+    return cards.update("asr", name, request.get_json(silent=True))
+
+
+@bp.delete("/api/asr/models/<path:name>")
+def delete_asr_card(name):
+    return cards.delete("asr", name)
+
+
+@bp.post("/api/asr/models/download/<path:name>")
+def download_asr_card(name):
+    """手动预下载卡片 gguf 进 backend/models/（管理页卡片「下载」按钮）。"""
+    return cards.download("asr", "asr", name)
 
 
 @bp.post("/api/asr/transcribe")

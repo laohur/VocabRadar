@@ -140,9 +140,19 @@ const MSG = {
     en: 'Chat prompt for words ({text} = selected text, {lang} = definition language)',
     zh: '单词类查询提示词（{text} = 选中文本，{lang} = 释义语言）'
   },
+  // 2026-10-28：视频字幕 vs 网页正文分开。字幕可能混合多位说话人，必须强调不得归一；
+  //   网页正文无说话人概念，套字幕模板反而误导。
+  fieldChatVideoSubtitlePrompt: {
+    en: 'Chat prompt for video subtitles ({lang} = definition language; subtitles may mix multiple speakers — do not merge into one voice)',
+    zh: '视频侧栏字幕提示词（{lang} = 释义语言；字幕可能混合多位说话人，不得归一）'
+  },
+  fieldChatTextSidebarPrompt: {
+    en: 'Chat prompt for page text sidebar ({lang} = definition language; body text is sent as context)',
+    zh: '文本侧栏正文提示词（{lang} = 释义语言；正文作为上下文另行发送）'
+  },
   fieldChatSidebarPrompt: {
-    en: 'Chat prompt for sidebars ({lang} = definition language; body text is sent as context)',
-    zh: '侧栏提示词（{lang} = 释义语言；正文作为上下文另行发送）'
+    en: 'Chat prompt for sidebars (legacy, rarely used)',
+    zh: '侧栏提示词（旧，已拆为上下两个独立字段）'
   },
   groupOverlay: { en: 'Video Overlay Subtitles', zh: '视频叠加字幕' },
   // Deactivate 停用栏（组头/说明/行内 chip/添加与删除）
@@ -172,6 +182,12 @@ const MSG = {
   fieldUiLang: { en: 'Interface Language', zh: '界面语言' },
   fieldSource: { en: 'Target language (to learn)', zh: '目标语言' },   // 此键=要学习的目标语言
   fieldTarget: { en: 'Definition language', zh: '释义语言' },
+  // 语言列表档位（2026-10-29 三档数据集）：单键 langListTier 决定目标/释义语言列表
+  //   内容与词频文件档位；条数为数据集实测值（gen-langlists.mjs 生成时强校验）
+  fieldLangTier: { en: 'Language list tier', zh: '语言列表档位' },
+  tierSmall: { en: 'Small (43 languages)', zh: '小档（43 语）' },
+  tierMiddle: { en: 'Middle (347 languages)', zh: '中档（347 语）' },
+  tierLarge: { en: 'Large (1000 languages)', zh: '大档（1000 语）' },
   fieldThreshold: { en: 'Minimum Frequency Rank', zh: '词频下界' },
   fieldThresholdMax: { en: 'Maximum Frequency Rank', zh: '词频上界' },
   // Whisper 模型行为单选行标签（选项为 whisper-tiny 等具体模型名，语言中立不走 i18n）

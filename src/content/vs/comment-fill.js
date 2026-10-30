@@ -1,7 +1,7 @@
 // =============================================================================
 // vs/comment-fill.js —— 评论框填入子模块
 // -----------------------------------------------------------------------------
-// 职责：评论超长时按字节长度加权概率选行（pickRandomLinesForComment）、查找视频正下方主评论框
+// 职责：评论超词数/超长时按字节长度加权概率选行（pickRandomLinesForComment）、查找视频正下方主评论框
 //       容器（findMainCommentContainer）、自动展开评论区、跨 shadow DOM 递归查找
 //       并填入评论输入框（deepQuery/deepQueryAll/isInCommentItem/fillCommentInput）、
 //       最小滚动定位（scrollMinIntoView）。
@@ -14,19 +14,21 @@ import { log } from './logger.js';
 import { escapeHtml } from './dom-utils.js';
 
 /**
- * 评论超长时按字节长度加权概率选取若干行，使 prefix + 选取行.join('\n') 总长度 ≤ maxLen
+ * 评论超词数/超长时按字节长度加权概率选取若干行，使选取行数 ≤ maxCount
+ * 且 prefix + 选取行.join('\n') 总长度 ≤ maxLen
  *
  * 算法（Efraimidis–Spirakis 加权随机抽样）：
  *   1. 每行算 key = ln(1-U)/w（U∈(0,1)，w=字节长；与 U^(1/w) 同序，越长越优先）
- *   2. 按 key 降序贪心加入：只要再加一行不超限就加入（单行超限的跳过）
+ *   2. 按 key 降序贪心加入：只要再加一行不超限就加入（单行超限的跳过；选满 maxCount 行即停）
  *   3. 排序恢复原始字幕顺序，保证阅读连贯
  * @param {string[]} lines 已格式化的注释行
  * @param {number} maxLen 评论最大字符数（含前缀）
  * @param {number} prefixLen 前缀字符数
  * @param {number[]=} weights 各行概率权重（单词 UTF-8 字节长）；缺省用行内容字节长
+ * @param {number=} maxCount 行数上限（20261029 用户裁定"评论限定十个生词"）；缺省不限
  * @returns {string[]} 选取的行（按原顺序）
  */
-export function pickRandomLinesForComment(lines, maxLen, prefixLen, weights) {
+export function pickRandomLinesForComment(lines, maxLen, prefixLen, weights, maxCount = Infinity) {
   const enc = new TextEncoder();
   const byteLen = (s) => enc.encode(s).length;
   const ws = (weights && weights.length === lines.length)
@@ -40,6 +42,7 @@ export function pickRandomLinesForComment(lines, maxLen, prefixLen, weights) {
   const picked = [];
   let total = prefixLen;
   for (const { i } of keyed) {
+    if (picked.length >= maxCount) break; // 词数上限：选满即停
     const lineLen = lines[i].length + 1; // +1 为换行符
     if (total + lineLen > maxLen) continue; // 跳过该行（含单行就超限的极端情况）
     picked.push(i);

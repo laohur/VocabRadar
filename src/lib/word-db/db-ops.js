@@ -24,7 +24,9 @@ const DB_NAME = 'beaver-dict';
 //   ②rawfiles 原始文件库（站点翻译包/近邻表下载原件，
 //   带下载时间戳供 30 天过期校验，可复取缓存）；③d_trans 增 by-lang-tlang 复合
 //   索引（翻译包按语言对计数，meaningLanguage 切换后按对新语言对判缺回填）。
-const DB_VERSION = 5;
+// 第570次：DB_VERSION 6--s_sent 句翻译缓存（非单词翻译：字幕整句/右键多词选区，
+//   单条 30 天过期，键自带语言对；管理方 sw/translate.js handleSentTrans*）。
+const DB_VERSION = 6;
 const STORE_NAME = 'words'; // 旧统一表：仅迁移读取用
 // 分拆存储：k=`${lang}|${word_lower}`，均带 by-lang 索引
 const S_RANK = 'd_rank';
@@ -48,6 +50,12 @@ const S_LFORM = 'd_lform';
 //   30 天过期校验基线)}。不在 SPLIT_STORES：不随 clearByLang 清（跨词典重建复用），
 //   仅 idbClearAll 全清。管理引擎在 trans-pack.js / embeddings-engine.js。
 const S_RAW = 'rawfiles';
+// 句翻译缓存（DB_VERSION 6 新增）：非单词翻译（字幕整句/右键多词选区）持久缓存。
+//   key=`${src}|${tgt}|${原文}`，记录={k, src, tgt, v(译文), ts(写入时间戳，30 天过期基线)}。
+//   不在 SPLIT_STORES：不随 clearByLang 清（语言对在键内自然隔离，换语言对旧条目
+//   自然过期），仅 idbClearAll 全清 + 读侧判废 + SW 会话清扫（管理方 sw/translate.js
+//   handleSentTransGet/put，第570次用户裁定"非单词翻译也应当缓存，30天过期"）。
+const S_SENT = 's_sent';
 
 // 词典整表缓存 store：key=lang，值={lang, version, words:[按频率降序], time}
 // 反思（2026-08-13 第五十一次）：用户要求"刷新页面后应从词典加载，只有词典之外的单词才需要重新构建"。
@@ -101,6 +109,10 @@ function getDB() {
         //   rawfiles 原始文件库；d_trans 增 by-lang-tlang 复合索引（旧库升级时补建）。
         if (!db.objectStoreNames.contains(S_RAW)) {
           db.createObjectStore(S_RAW, { keyPath: 'k' });
+        }
+        // DB_VERSION 6：句翻译缓存 s_sent（旧库升级时创建）
+        if (!db.objectStoreNames.contains(S_SENT)) {
+          db.createObjectStore(S_SENT, { keyPath: 'k' });
         }
         try {
           // onupgradeneeded 事务内直接取 d_trans store（v5 全新库已在 SPLIT_STORES
@@ -264,9 +276,11 @@ export async function idbClearAll() {
   //   d_lform（词形行，DB_VERSION 4）一并纳入：同样是可复取缓存。
   //   rawfiles（HF 数据集原始文件，DB_VERSION 5）一并纳入：同样是可复取缓存（30 天
   //   过期语义由下载时间戳保证，清后下次使用自然重拉）。
-  //   反向注意：idbClearByLang 不清 d_lform/rawfiles——词形数据与原始文件属词典源数据，
-  //   词典按语言重建后仍需保留（与 dictCache.lemmas 今日行为一致）。
-  for (const s of [...SPLIT_STORES, S_META, DICT_CACHE_STORE, STORE_NAME, S_LFORM, S_RAW]) {
+  //   s_sent（句翻译缓存，DB_VERSION 6）一并纳入：可复取缓存，清后翻译自然重建。
+  //   反向注意：idbClearByLang 不清 d_lform/rawfiles/s_sent——词形数据与原始文件属词典
+  //   源数据，词典按语言重建后仍需保留（与 dictCache.lemmas 今日行为一致）；句翻译
+  //   键自带语言对，跨语言重建互不干扰。
+  for (const s of [...SPLIT_STORES, S_META, DICT_CACHE_STORE, STORE_NAME, S_LFORM, S_RAW, S_SENT]) {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(s, 'readwrite');
       const rq = tx.objectStore(s).clear();
@@ -400,6 +414,85 @@ export async function idbRawPut(rec) {
     const tx = db.transaction(S_RAW, 'readwrite');
     tx.objectStore(S_RAW).put(rec);
     tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// 第569次：删除原始文件记录——坏包自愈用。原件落库前校验（trans-pack）已堵住新坏包，
+//   但历史上误存的原件（如站点 Content-Encoding: gzip 时代被浏览器解压后误存的明文 JSON）
+//   会让"原件在手"快路永远秒炸，必须能删掉重拉。
+export async function idbRawDelete(k) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_RAW, 'readwrite');
+    tx.objectStore(S_RAW).delete(k);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// === 句翻译缓存 s_sent（DB_VERSION 6） ===
+// 非单词翻译持久缓存（字幕整句/右键多词选区），仅 SW 使用；管理方 sw/translate.js。
+// 记录 = {k:`src|tgt|原文`, src, tgt, v, ts}；ts=写入时间戳（30 天过期基线，
+// 读侧判废 + 会话清扫，均由管理方执行——本层只做哑 KV）。
+
+/** 批量读句翻译（返回数组与 keys 等长对齐，缺行/过期由管理方判定） */
+export async function idbSentGetMany(keys) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SENT, 'readonly');
+    const st = tx.objectStore(S_SENT);
+    const out = new Array(keys.length);
+    let done = 0;
+    keys.forEach((k, i) => {
+      const rq = st.get(k);
+      rq.onsuccess = () => { out[i] = rq.result || null; if (++done === keys.length) resolve(out); };
+      rq.onerror = () => reject(rq.error);
+    });
+    if (!keys.length) resolve(out);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** 批量写句翻译（整条覆盖，ts 由管理方给出） */
+export async function idbSentPutMany(recs) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SENT, 'readwrite');
+    const st = tx.objectStore(S_SENT);
+    for (const r of recs) st.put(r);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** 批量删句翻译（读侧过期行惰性删除用） */
+export async function idbSentDelMany(keys) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SENT, 'readwrite');
+    const st = tx.objectStore(S_SENT);
+    for (const k of keys) st.delete(k);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** 过期清扫（ts 早于 cutoff 的整行删除）→ 删除条数 */
+export async function idbSentSweep(cutoff) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SENT, 'readwrite');
+    const rq = tx.objectStore(S_SENT).openCursor();
+    let n = 0;
+    rq.onsuccess = () => {
+      const cur = rq.result;
+      if (!cur) return;
+      const rec = cur.value;
+      if (!rec || !(rec.ts > cutoff)) { cur.delete(); n++; }
+      cur.continue();
+    };
+    tx.oncomplete = () => resolve(n);
     tx.onerror = () => reject(tx.error);
   });
 }

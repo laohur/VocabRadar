@@ -48,6 +48,68 @@ export function getRankMax() {
   return _rankMax;
 }
 
+// === 首现注释台账（会话级，修复 later 轻注释的 IDB 写回竞态） ===
+// 反思（2026-10-30）：用户报"字幕 3 分钟之后只有文字、没有生词注释"。
+//   根因不是时间窗，而是两条通路叠加：
+//   ① later 轻注释（isFirst:false）此前只读 getWordsBatch 的 idbByWord 快照，
+//      而首现注释的 rank/lemma/translation 是 processWord 里异步写回 IDB 的；
+//   ② 视频侧 ASR 缓存回放是"一次性同步 fire 上百句"，句 A 先同步占位 _seenWords，
+//      句 B 立即判为 seen 走 later 通路——此时 IDB 尚无记录 → laterNote 全部 skip，
+//      整句 0 注释，且被 _annotationsCache 永久缓存 → 3:01 之后的循环段落全是纯文本。
+//   修法：会话内为"首现处理中"的词开一张台账（key 含 learnLang/meaningLang），
+//   首现结论（含异步译文）落账；后句的 later 通路先查台账，未结则等（有超时兜底），
+//   命中就直接产 isFirst:false 轻注释，不再依赖 IDB 的写回时序。
+//   台账缺失（如首现发生在别的调用方/本次会话之前）时仍回退 IDB 读（laterNote）。
+const _firstNoteLedger = new Map();   // key -> { settled, value, promise, resolve }
+const _FIRST_NOTE_LEDGER_MAX = 4000;
+// 后句等待首现结论的上限：翻译卡住时不至于让整句注释永久 pending（超时回退 IDB 读）
+const _FIRST_NOTE_WAIT_MS = 6000;
+
+function _firstNoteKey(lang, meaningLang, word) {
+  return `${lang}|${meaningLang}|${word}`;
+}
+
+/** 开一条首现台账（同步调用，保证同批并发句能立刻查到"处理中"） */
+function _openFirstNote(key) {
+  // 同一词可能被多个消费方（视频侧栏 / 字幕叠加 各自的 seen 集合）同时判为首现：
+  //   此处复用尚未结算的条目，避免后开者覆盖前开者、把前者的等待者晾到超时。
+  const existed = _firstNoteLedger.get(key);
+  if (existed && !existed.settled) return existed;
+  const entry = { key, settled: false, value: null, promise: null, resolve: null };
+  entry.promise = new Promise((res) => { entry.resolve = res; });
+  _firstNoteLedger.set(key, entry);
+  // 简单容量保护：超限时淘汰最早插入的一条（Map 保持插入序）
+  if (_firstNoteLedger.size > _FIRST_NOTE_LEDGER_MAX) {
+    const oldest = _firstNoteLedger.keys().next();
+    if (!oldest.done) _firstNoteLedger.delete(oldest.value);
+  }
+  return entry;
+}
+
+/** 落账并唤醒等待者（ann=null 表示首现没产出注释，后句同样跳过） */
+function _settleFirstNote(entry, ann) {
+  if (!entry || entry.settled) return;
+  entry.settled = true;
+  entry.value = ann || null;
+  entry.resolve(entry.value);
+}
+
+/** 等首现结论：返回 ann / null（已结=无注释）/ undefined（超时，调用方回退 IDB） */
+function _awaitFirstNote(entry) {
+  if (entry.settled) return Promise.resolve(entry.value || null);
+  return new Promise((res) => {
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; res(undefined); } }, _FIRST_NOTE_WAIT_MS);
+    entry.promise.then((v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      res(v || null);
+    });
+  });
+}
+
+
 // === My Words（用户生词/熟词表，唯一属主，模块级） ===
 // 优先级高于词频范围：熟词一律不标注；生词绕过词频上下界强制标注。
 //   消费方启动/设置变更时经 setMyWords 写入（storage.myWords = {new:[], known:[]}，
@@ -133,19 +195,26 @@ export function lookupWord(word, threshold = 0) {
 }
 
 /**
- * 同形回显判定：源词与释义 trim+小写归一后相同。
+ * 同形回显判定（20261029 裁定3升级：规范化后互含也不算生词）。
+ * 归一化口径：trim + 小写 + 去所有空白 + 去 Unicode 标点/符号（中英通吃——
+ *   「看看 看看」这类带空格回显旧 trim+lower 全等判定拦不住）。
+ * 判定：任一方归一后为空（纯标点/空白）→ 不拦；全等 → 拦；互为子串 → 拦
+ *   （「规范化分词后若有包含关系，则不认为是需要注释的生词」，用户裁定原话；
+ *   口径=归一化字符串包含，覆盖裸回显/复读/嵌套变体）。
  * 「若源词跟释义相同，则不应当当作生词」（2026-09-30 用户裁定，全链路生效）。
  * 翻译层（translator）按第460/461次既有裁定照常产出并缓存同形结果（不在此拦截），
  *   生词认定层/渲染层据本判定拦截：IDB 直读同形→跳过、异步回填同形→splice+dropped、
  *   阻塞模式同形→不 push；th/scan 网页正文高亮复用本判定。
  * @param {string} word 源词
  * @param {string} translation 释义
- * @returns {boolean} 同形返回 true
+ * @returns {boolean} 同形/互含返回 true
  */
 export function isSameForm(word, translation) {
-  const w = String(word || '').trim().toLowerCase();
-  const t = String(translation || '').trim().toLowerCase();
-  return w !== '' && w === t;
+  const norm = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  const w = norm(word);
+  const t = norm(translation);
+  if (!w || !t) return false;
+  return w === t || w.includes(t) || t.includes(w);
 }
 
 /**
@@ -178,21 +247,26 @@ export function isSameForm(word, translation) {
  *        单词异步翻译完成回调（非阻塞模式）。不传则用阻塞模式。
  * @param {boolean|number} [priority=false] 翻译优先级档（第461次起为档位、布尔兼容，
  *        原样透传 translate()：true/3=交互，2=视频侧栏，1=网页正文，false/0=其他）
+ * @param {{laterAnnotations?:boolean}} [opts=null] 第571次（方案甲·用户裁定）：later
+ *        轻注释开关——laterAnnotations=true 时 seen 重复词复用首现同款过滤链（熟词/
+ *        词频范围/同形回显），通过则产 {isFirst:false} 轻注释（只读 IDB 已有记录，
+ *        不发翻译请求）。仅视频侧字幕流（vs/subtitle-renderer.js）开启；其余调用方
+ *        不传 opts，行为零变化。
  * @returns {Promise<Array<{word, tags, translations, rank, pending?}>>}
  */
-export async function getAnnotations(text, rankThreshold = 0, seen = new Set(), onAsyncTranslate = null, priority = false) {
+export async function getAnnotations(text, rankThreshold = 0, seen = new Set(), onAsyncTranslate = null, priority = false, opts = null) {
   // 反思（2026-08-19 第八十次）：整句注释属批量路径（视频侧栏/文本侧栏/字幕叠加/ASR/OCR），
   //   处理期间置词典静音，使 ①②③ 逐词日志不刷屏；logBatch 统计统一由 text-hint 分屏扫描输出。
   setQuietBatch(true);
   try {
-    return await getAnnotationsInner(text, rankThreshold, seen, onAsyncTranslate, priority);
+    return await getAnnotationsInner(text, rankThreshold, seen, onAsyncTranslate, priority, opts);
   } finally {
     setQuietBatch(false);
   }
 }
 
 /** getAnnotations 实际实现（批量静音包裹外层，见上方 wrapper） */
-async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), onAsyncTranslate = null, priority = false) {
+async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), onAsyncTranslate = null, priority = false, opts = null) {
   // 反思（2026-08-16 第七十二次）：词典只加载一次——startHint/web-sidebar 启动时已加载，
   //   此处不再逐句调 loadDictionary()（用户反馈"每次都加载 wordfreq/wordlists"）。
   //   若 Maps 未就绪（极端竞态），lookup 返回 null，走表外分支。
@@ -253,18 +327,105 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
   //   Promise.all 并行处理，总耗时=最慢单词；③诊断条目局部化（旧版
   //   `_diag[_diag.length-1] +=` 在并行下会改到别的词的条目）。
   const pendingWords = [];
+  // 第571次（方案甲·用户裁定）：seen 重复词的 later 轻注释。视频侧字幕流生词在
+  //   片头集中首现后，后续整句全为已见词——原 seen 分支一律 continue（第182次跨句
+  //   去重语义），整句 0 注释 0 高亮，用户看到"扫到一半不扫了"。opts.laterAnnotations
+  //   开启时（仅 vs/subtitle-renderer.js 传），seen 词经首现同款过滤链后产
+  //   {isFirst:false} 轻注释：只读 IDB 已有记录（idbByWord 在本循环前已就绪），
+  //   不发翻译请求、不占 seen、不计 unique（首现时已计过）。渲染端 highlightWords
+  //   按"注释重复生词"开关决定是否渲染 later（开关关=纯文本，维持原可见行为）；
+  //   生词表由 _wordKeys 键集判重，轻注释不重复入表。rec 缺失=首现链路未完成
+  //   （冷装载期不产注释也不写回），维持 skipSeen——与第247次哲学一致。
+  const laterAnnotations = !!(opts && opts.laterAnnotations);
+  // later 轻注释判定：复用 processWord 过滤链（My Words 熟词 → 词频范围 → 同形回显）。
+  //   返回 true=被拦（维持 skipSeen 账），false=轻注释已产出。
+  const laterNote = (word) => {
+    const skip = () => { incScalar(stats, 'skipSeen'); if (diagOn) _diag.push(`${word}:skip(seen)`); return true; };
+    const rec = idbByWord.get(word);
+    if (!rec) return skip();
+    const rank = (rec.rank === undefined || rec.rank === null) ? null : rec.rank;
+    const lemma = (typeof rec.lemma === 'string' && rec.lemma) ? rec.lemma : word;
+    const tags = Array.isArray(rec.tags) ? rec.tags : [];
+    const _mw = myWordsHit(word, lemma);
+    if (_mw.known) return skip();
+    if (rank !== null && typeof rank === 'number' && isFinite(rank)
+        && !_mw.fresh && (rank <= threshold || rank > _rankMax)) return skip();
+    const meaningLang = getMeaningLang();
+    const idbTrans = (rec.translation && rec.translationLang === meaningLang && targetScriptOk(rec.translation, meaningLang)) ? rec.translation : null;
+    let translations = [];
+    if (idbTrans) {
+      const cleanTrans = cleanDictEntry(idbTrans);
+      // 同形回显拦截（口径与 processWord IDB 直读分支一致）
+      if (cleanTrans && isSameForm(word, cleanTrans)) return skip();
+      if (cleanTrans) translations = [cleanTrans];
+    }
+    annotations.push({ word, lemma, tags, translations, rank, pending: false, isFirst: false });
+    if (diagOn) _diag.push(`${word}:later`);
+    return false;
+  };
+  // 台账命中路径（2026-10-30）：首现结论已落账 → 直接复制成轻注释。
+  //   首现能产出注释，说明它已过完整过滤链（My Words 熟词/词频范围/同形回显），
+  //   同一 batch 内 threshold/_rankMax/My Words 不变，重复词必然同样通过，无需再判一遍。
+  const laterFromFirst = (word, ann) => {
+    annotations.push({
+      word,
+      lemma: (typeof ann.lemma === 'string' && ann.lemma) ? ann.lemma : word,
+      tags: Array.isArray(ann.tags) ? ann.tags : [],
+      translations: Array.isArray(ann.translations) ? ann.translations.slice() : [],
+      rank: (ann.rank === undefined) ? null : ann.rank,
+      pending: false,
+      isFirst: false
+    });
+    if (diagOn) _diag.push(`${word}:later(first)`);
+    return false;
+  };
+  // 台账 key：本句为哪些词开了首现台账（word -> entry），批末据此落账
+  const _firstEntries = new Map();
+  // 首现正在处理中的重复词：先收集，等 Promise.all(pendingWords) 后再逐条结算
+  const _laterDeferred = [];
   {
     const uniqSet = new Set();
     for (const word of words) {
-      if (seen.has(word)) { incScalar(stats, 'skipSeen'); if (diagOn) _diag.push(`${word}:skip(seen)`); continue; }
+      if (seen.has(word)) {
+        if (laterAnnotations) {
+          if (uniqSet.has(word)) { incScalar(stats, 'skipSeen'); if (diagOn) _diag.push(`${word}:skip(seen)`); continue; }
+          uniqSet.add(word);
+          // 优先查首现台账：并发句抢跑时 IDB 还没写回，只有台账知道"这词首现产了什么"
+          const entry = _firstNoteLedger.get(_firstNoteKey(lang, getMeaningLang(), word));
+          if (entry) { _laterDeferred.push({ word, entry }); continue; }
+          laterNote(word);
+          continue;
+        }
+        incScalar(stats, 'skipSeen'); if (diagOn) _diag.push(`${word}:skip(seen)`); continue;
+      }
       if (isLoaded()) seen.add(word);   // 同步占位（182 次：check 与 act 间窗口压零）
       if (uniqSet.has(word)) continue;  // 批内去重（与词典就绪时 seen 去重等价）
       if (isLoaded()) { batchUnique.add(word); countUnique(stats, 1); }
       uniqSet.add(word);
+      // 开台账必须与 seen.add 在同一同步段：后句一看到 seen 就要能查到"处理中"
+      if (laterAnnotations && isLoaded()) {
+        _firstEntries.set(word, _openFirstNote(_firstNoteKey(lang, getMeaningLang(), word)));
+      }
       pendingWords.push(word);
     }
   }
+  // 本词首现结论落账：主要覆盖 processWord 的早退分支与阻塞/IDB 直读分支。
+  //   异步翻译（onAsyncTranslate）在译文回填后另行落账，故此处遇到 pending 条目先不动。
+  const settleFirstNoteFor = (word) => {
+    const entry = _firstEntries.get(word);
+    if (!entry || entry.settled) return;
+    const ann = annotations.find((a) => a && a.word === word && !a.dropped) || null;
+    if (ann && ann.pending) return;   // 等异步译文回填后由回调落账
+    _settleFirstNote(entry, ann);
+  };
   const processWord = async (word) => {
+    try {
+      return await processWordCore(word);
+    } finally {
+      settleFirstNoteFor(word);
+    }
+  };
+  const processWordCore = async (word) => {
     // 反思（2026-08-30 第一百八十二次）：用户报障「视频侧栏的句子…生词重复高亮注释」。
     //   根因是本函数对 seen 的用法是 check-then-act（TOCTOU）：上一行做 has() 检查，
     //   而 seen.add() 原先分散在下方三个 push 分支里，两者之间横跨
@@ -414,15 +575,18 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
           if (_sameIdx >= 0) annotations.splice(_sameIdx, 1);
           if (diagIdx >= 0) _diag[diagIdx] += ':同形丢弃';
           onAsyncTranslate(ann);
+          settleFirstNoteFor(word);   // 2026-10-30：同形丢弃 → 台账记 null，后句同样不产轻注释
           return;
         }
         reportTranslate({ word, ok: !!translated, ms: Date.now() - _trT0, async: 1 });
         onAsyncTranslate(ann);
+        settleFirstNoteFor(word);     // 2026-10-30：译文回填后落账，供重复词直接复用
       }).catch((e) => {
         ann.pending = false;
         reportTranslate({ word, ok: false, err: String((e && e.message) || e).slice(0, 80), ms: Date.now() - _trT0, async: 1 });
         console.warn(`[VocabRadar][annotator] 单词翻译失败: ${word}`, e);
         onAsyncTranslate(ann);
+        settleFirstNoteFor(word);     // 翻译失败也是终态（无译文），落账避免后句白等超时
       });
     } else {
       // 阻塞模式：await translate，翻译完才返回
@@ -450,6 +614,19 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
   //   processWord 直接 push 共享 annotations，无需收集返回值展平；
   //   渲染端 collectAnnotateMatches（371次前名 collectEdgeMatches）按词正则匹配+位置排序，与数组顺序无关。
   await Promise.all(pendingWords.map(processWord));
+
+  // 2026-10-30：结算"首现处理中"的重复词——等首现结论（含异步译文）落地后再产轻注释。
+  //   这一步必须在 pendingWords 之后：首现词的 rank/lemma/译文要等 processWord/translate 完成。
+  //   超时（首现翻译卡住）回退 IDB 读，避免整句注释被一个慢词拖死。
+  if (_laterDeferred.length) {
+    await Promise.all(_laterDeferred.map(async (item) => {
+      const ann = await _awaitFirstNote(item.entry);
+      if (ann === undefined) { laterNote(item.word); return; }
+      if (ann) { laterFromFirst(item.word, ann); return; }
+      incScalar(stats, 'skipSeen');
+      if (diagOn) _diag.push(`${item.word}:skip(seen)`);
+    }));
+  }
 
   // 第三百七十次（方案A）：每句注释统计上报（环形缓冲，诊断悬浮窗「字幕」标签读取）——
   //   词数/seen跳过/高频跳过/产出/pending/词典就绪/耗时，定位"0注释"是被跳过还是被翻译拖住。

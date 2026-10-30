@@ -8,8 +8,8 @@
 //   （loadPromise 异常时兜底 resolve null，承诺永不悬空）。
 //   word-loader.js / projection.js / query.js 经 import 引用同一实例读写。
 // 本文件还含：DEFAULT_SOURCE_LANG 常量、_ts() 时间戳辅助、setQuietBatch/
-//   getLearnLang 导出、chrome.storage 源语言初始读取与变更监听（模块加载时
-//   注册一次，ESM 模块缓存保证副作用只执行一次）。
+//   getLearnLang 导出、chrome.storage 源语言与语言列表档位初始读取及变更监听
+//   （模块加载时注册一次，ESM 模块缓存保证副作用只执行一次）。
 // ============================================================
 
 // 默认源语言（与 popup.js DEFAULTS.learnLanguage 一致）
@@ -69,6 +69,19 @@ if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       console.log(`[VocabRadar][dictionary][${_ts()}] learnLanguage 变更: ${dictState.currentLearnLang} -> ${changes.learnLanguage.newValue}, 重新加载词频`);
       dictState.currentLearnLang = changes.learnLanguage.newValue;
       // 切换语言时清空缓存，触发懒重载（分阶段字段一并清，否则旧语言 ranks 承诺残留）
+      dictState.loadedLang = null;
+      dictState.dictMap = null;
+      dictState.loadPromise = null;
+      dictState.ranksReadyLang = null;
+      dictState.ranksPromise = null;
+      dictState._settleRanks = null;
+      dictState.maxRank = 0;
+    }
+    // langListTier（2026-10-29 三档数据集，用户裁定"形式不变内容变"单档位键）：档位
+    //   同时决定语言下拉列表与词频文件档位（data_<tier>/<tier>_<码>）——变更即失效
+    //   词典缓存，触发懒重载拉当前语言新档文件（与 learnLanguage 变更同款清理）。
+    if (area === 'local' && changes.langListTier && changes.langListTier.newValue !== changes.langListTier.oldValue) {
+      console.log(`[VocabRadar][dictionary][${_ts()}] langListTier 变更: ${changes.langListTier.oldValue} -> ${changes.langListTier.newValue}, 重新加载词频`);
       dictState.loadedLang = null;
       dictState.dictMap = null;
       dictState.loadPromise = null;

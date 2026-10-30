@@ -21,7 +21,7 @@
 // ============================================================================
 
 import { log } from './logger.js';
-import { formatTime, setHourlyFormat, copyToClipboard, flashButton, escapeHtml, cssEscape } from './dom-utils.js';
+import { formatTime, setHourlyFormat, copyToClipboard, flashButton, escapeHtml, cssEscape, normSubText } from './dom-utils.js';
 import { pickRandomLinesForComment, findMainCommentContainer, ensureYtCommentsLoaded, expandCommentBox, fillCommentInput, scrollMinIntoView } from './comment-fill.js';
 import { autoExpandOnce, requestSyncHeightOnce } from './sidebar-layout.js';
 import { getAnnotations, getRankMax, rankToStage, resetDiag } from '../../lib/annotator.js';
@@ -1021,7 +1021,7 @@ export function rerenderSlotsFromCache() {
       if (slot.dataset.idx === String(idx)) {
         fillSlotAnnotations(slot, sub, anns);
       }
-    });
+    }).catch(() => { /* 失败已在 ensureAnnotations 出声并清缓存，此处只吞掉二次拒绝 */ });
   });
 }
 
@@ -1348,7 +1348,20 @@ function ensureAnnotations(sub, prio = PRIO_VIDEO) {
   const text = (typeof sub.text === 'string') ? sub.text : '';
   p = (_noAnnotation || !text)
     ? Promise.resolve([])
-    : getAnnotations(text, getRankThreshold(), _seenWords, onAsyncTranslate, prio);
+    // 第571次（方案甲·用户裁定）：laterAnnotations 开启——seen 重复词产 isFirst=false
+    //   轻注释（annotator.js laterNote，只读 IDB 不发翻译），后续整句不再 0 注释；
+    //   渲染端 highlightWords 按"注释重复生词"开关决定 later 是否包 span（L513/L531）。
+    : getAnnotations(text, getRankThreshold(), _seenWords, onAsyncTranslate, prio, { laterAnnotations: true })
+      // 失败不得进缓存：旧版把 reject 的 Promise 原样存下，同一 sub 之后永远复用这次
+      //   失败（懒注释又已把它标成 annArmed=1），该行从此没有任何注释且无人知晓——
+      //   "字幕文字在、生词不注释"最像的一条静默通路。删掉缓存 + 出声，下一次
+      //   （滚动/延伸/重绘）会真正重算。
+      .catch((e) => {
+        _annotationsCache.delete(sub);
+        console.warn('[VocabRadar][video-sidebar] 整句注释失败（已丢弃缓存待重试）:',
+          (e && e.message) || e);
+        throw e;
+      });
   _annotationsCache.set(sub, p);
   return p;
 }
@@ -1429,7 +1442,22 @@ async function collectAnnotationsForSlot(slot, subIdx, prio = PRIO_VIDEO) {
   if (!sub) return;
   // 双语字幕（第514次）：注释管线旁路——纯文本正文 + 整句译文
   if (_bilingual) { fillBilingualSlot(slot, sub); return; }
-  const anns = await collectAnnotations(sub, prio);
+  let anns;
+  try {
+    anns = await collectAnnotations(sub, prio);
+  } catch (e) {
+    // 失败不能留下"已布防"的假象：lazyFireSlot 已置 annArmed=1 并 unobserve，
+    //   不还原则该槽永不再试，表现为"这行只有文字、永远没有生词"。
+    //   还原布防标志 + 重新交给可视区 observer（下次滑入/滚动会再试），
+    //   并出声（旧版 fire-and-forget 拒绝是静默的，排查时看不到任何线索）。
+    if (slot) {
+      try { slot.dataset.annArmed = ''; } catch (_) { /* ignore */ }
+      try { if (_lazyObserver) _lazyObserver.observe(slot); } catch (_) { /* ignore */ }
+    }
+    console.warn('[VocabRadar][video-sidebar] 槽位注释失败（已解除布防，滑入时重试）:',
+      (e && e.message) || e, 'idx=', subIdx);
+    return;
+  }
   // 首批诊断：打印首条字幕文本+阈值+命中生词数
   if (subIdx === 0) {
     const text = (typeof sub.text === 'string') ? sub.text : '';
@@ -1487,7 +1515,7 @@ export function onWordListToggle() {
 // 滑动窗口模式：字幕 tab 遍历所有 getSubtitlesRef()（非仅窗口内），注释从 _annotationsCache 读
 // 用户反馈"视频提示生词表明明一堆，复制或者评论按钮说没有单词"。
 //   此前用 hasTranslation 过滤无译文的词，导致词表有词但复制报"无内容"。
-//   不过滤，无译文词也纳入复制（释义列显示"-"）；仅当字幕未加载或生词表为空时才提示。
+//   不过滤，无译文词也纳入复制（20261030 起空段整段丢弃不占位）；仅当字幕未加载或生词表为空时才提示。
 export async function onCopy() {
   const body = await buildPanelBody();
   // body === null 表示当前标签页（练习）不支持导出/复制，提示已在 buildPanelBody 内发出
@@ -1580,7 +1608,7 @@ async function buildPanelBody() {
     body = await buildSubtitleBody();
   } else if (getActiveTab() === 'words') {
     // 整个生词表（含无译文词）。20261022 用户裁定：复制格式同样跟随详略开关——
-    //   简略=word(短释义)（无译文兜底"-"），与字幕页复制同口径，杜绝
+    //   简略=word(短释义)（20261030 起无译文直接 word 不带括号），与字幕页复制同口径，杜绝
     //   "没选详细注释，复制却是详细注释"；详细维持四段完整格式。
     for (const a of _allAnnotations) {
       body += _detailMode
@@ -1639,18 +1667,18 @@ export async function onExportFile() {
  *   此前走 buildPanelBody，会随当前标签页变化——切到生词表就预填整张词汇表、
  *   切到练习页则 toast 拦截后预填空。对话要讨论的是原文，与看哪个标签页无关，
  *   故改为直接调 buildSubtitleBody（复制/导出仍走 buildPanelBody，行为不变）。
- * 传 kind='sidebar' —— 用 chatSidebarPrompt（"总结上文"），
- *   字幕全文由面板顶部「The context is」上下文区承载。
+ * 传 kind='video-sidebar' —— 用 chatVideoSubtitlePrompt（强调说话人混合，
+ *   不得把多人归一），字幕全文由面板顶部「The context is」上下文区承载。
  * 用户："聊天窗口选取正文错误，带了注释"：buildSubtitleBody(false)
  *   只取字幕正文——对话讨论的是原文，注释不是正文，且注释已随逐词渲染在页面上。
  */
 export async function onChatClickVs() {
   const body = await buildSubtitleBody(false);
-  await openChatPanel(String(body || ''), 'sidebar');
+  await openChatPanel(String(body || ''), 'video-sidebar');
 }
 
 // 工具：注释是否有有效译文（非空且非空白）
-// 用于评论"选有释义的"过滤与侧邻注释 validAnns 口径；复制仍含全部（无译文显示"-"）
+// 用于评论"选有释义的"过滤与侧邻注释 validAnns 口径；复制仍含全部（20261030 起空段丢弃，见 formatAnnotationLine）
 function hasTranslation(a) {
   return Array.isArray(a.translations) && a.translations.some((t) => t && String(t).trim());
 }
@@ -1665,26 +1693,29 @@ function hasTranslation(a) {
 //   复制路径维持不过滤。过滤后为空时 toast.noTrans 如实提示（区别于表空）。
 function formatAnnotationLine(a, forComment, phon) {
   const transArr = a.translations || [];
-  const trans = transArr.length > 0 ? transArr.join('；') : '-';
-  const tags = (a.tags && a.tags.length > 0) ? a.tags.join(',') : '-';
+  const tags = (a.tags && a.tags.length > 0) ? a.tags.join(',') : '';
   const stage = rankToStage(a.rank);  // 含 null/0 → th.outside（随 UI 语言，20261014）
   // 用户"评论带上[注音]，{原形}若非原形"：评论行单词后带 [注音]
   //   （getPhoneticsBatch 批量预取，缺失回空不拼）；词面非原形（a.lemma 与 word
   //   大小写不敏感不等，同 ws/scanner.js 口径）再带 {原形}。复制路径不传参维持原格式。
-  // 包裹符号沿用半角方括号 [ ]（20260930 曾改 / /，同日用户裁定改回）。
+  // 包裹符号用斜线 / /（20260930 曾改 / /，同日裁定改回 [ ]，20261029 用户裁定再改回 / /）。
   let head = a.word;
   if (forComment) {
-    if (phon) head += ` [${phon}]`;
+    if (phon) head += ` /${phon}/`;
     const lemma = (a.lemma || '').trim();
     if (lemma && lemma.toLowerCase() !== String(a.word || '').toLowerCase()) head += ` {${lemma}}`;
   }
-  return `${head} | ${trans} | ${tags} | ${stage}`;
+  // 20261030 用户裁定：空字段"-"占位纯属垃圾——空段（无释义/无标签）整段丢弃
+  const segs = [head, transArr.length > 0 ? transArr.join('；') : '', tags, stage];
+  return segs.map((s) => String(s || '').trim()).filter(Boolean).join(' | ');
 }
 
 // 侧邻注释文本格式——与页内简略模式 inline 注释同形：word(短释义)
-// 调用方已保证 a 过滤自 validAnns（有译文），'|| -' 仅为不丢条目的兜底
+// 调用方已保证 a 过滤自 validAnns（有译文）；20261030 用户裁定空字段"-"占位删除：
+//   无短释义时不再 `word(-)`，直接 `word`
 function formatAnnotationSide(a) {
-  return `${a.word}(${pickCleanShortTrans(a.translations) || '-'})`;
+  const shortTrans = pickCleanShortTrans(a.translations);
+  return shortTrans ? `${a.word}(${shortTrans})` : String(a.word || '');
 }
 
 // 评论按钮：点击即把整个生词本填入"视频正下方主评论框"
@@ -1695,11 +1726,14 @@ function formatAnnotationSide(a) {
 //      用 block:'center' 让主评论框居中，绝不在评论列表里找框。
 //   2. 空内容保护：_allAnnotations 为空或译文全 pending 时禁止只填前缀。
 //   3. fillCommentInput 限定在"视频正下方主评论区"内查找，不进入评论项列表。
-// 用户反馈"有些评论有字数限制，随机选取"。各平台/场景评论上限不同（B站前端实测约 1000
-//   字符，回复框更短，其他平台差异更大）。组装全文后若超 commentMaxLen，需按概率选取若干
-//   行重新组装，保证可发送。算法：权重 = 单词 UTF-8 字节长（越长越优先），Efraimidis–
-//   Spirakis 加权抽样→贪心加入直到再加超限→恢复原始字幕顺序（保证阅读连贯）。
+// 20261029 用户裁定："评论限定十个生词，并且要按照单词字节长度权重筛选"——
+//   COMMENT_MAX_WORDS=10 恒生效（此前只有字符上限，词表大时能填远超 10 词）。
+// 另有字符上限（各平台/场景评论上限不同，B站前端实测约 1000 字符，见 commentMaxLen）：
+//   组装全文后若超限，同样按权重选取若干行重新组装，保证可发送。
+//   算法：权重 = 单词 UTF-8 字节长（越长越优先），Efraimidis–Spirakis 加权抽样→
+//   贪心加入直到再加超任一限/选满 10 词→恢复原始字幕顺序（保证阅读连贯）。
 //   单行就超限的极端情况下，该行被跳过。
+const COMMENT_MAX_WORDS = 10;
 export async function onCommentClick() {
   // 用户裁定"评论选词的时候，选有释义的"：评论只含有译文的生词（无译文词
   //   释义列只能显示"-"，填进评论是噪音）。旧裁定"不过滤"（修"词表有词但
@@ -1726,19 +1760,20 @@ export async function onCommentClick() {
   const maxLen = getCfg().commentMaxLen || 0;
   let usedLines = lines;
   let trimmed = false;
-  // 字数限制保护：超限时按字节长度加权概率选取
-  if (maxLen > 0) {
-    const fullLen = prefix.length + lines.reduce((s, l) => s + l.length + 1, 0);
-    if (fullLen > maxLen) {
-      usedLines = pickRandomLinesForComment(lines, maxLen, prefix.length, weights);
-      trimmed = true;
-      log(`评论超长: 全文 ${fullLen} > ${maxLen}，加权选取 ${usedLines.length}/${lines.length} 词`);
-      if (usedLines.length === 0) {
-        // 极端：所有单行都超限，无法填入
-        toast(t('toast.commentFail'));
-        log('评论填入取消: 所有单行均超 commentMaxLen');
-        return;
-      }
+  // 上限筛选：词数上限恒生效；字符上限（≤0 视为不限）按需生效。
+  //   两限合一交 pickRandomLinesForComment（权重=单词 UTF-8 字节长加权抽样）。
+  const fullLen = prefix.length + lines.reduce((s, l) => s + l.length + 1, 0);
+  if (lines.length > COMMENT_MAX_WORDS || (maxLen > 0 && fullLen > maxLen)) {
+    usedLines = pickRandomLinesForComment(
+      lines, maxLen > 0 ? maxLen : Infinity, prefix.length, weights, COMMENT_MAX_WORDS);
+    trimmed = true;
+    log(`评论筛选: 加权选取 ${usedLines.length}/${lines.length} 词（上限 ${COMMENT_MAX_WORDS} 词` +
+      (maxLen > 0 ? `，全文 ${fullLen} vs ${maxLen} 字符）` : '）'));
+    if (usedLines.length === 0) {
+      // 极端：所有单行都超 commentMaxLen，无法填入
+      toast(t('toast.commentFail'));
+      log('评论填入取消: 所有单行均超 commentMaxLen');
+      return;
     }
   }
   const cmtText = prefix + usedLines.join('\n');
@@ -1816,6 +1851,25 @@ export async function appendASRSubtitle(seg) {
     else hi = mid;
   }
   const insertIdx = lo;
+
+  // 第573次：跨段连续重复合并——与时间前邻条目归一同文且时间相邻（≤2s，
+  //   对齐后端 asr_tc._SEG_MERGE_GAP）则不插新条目，延伸前条 end。后端已在
+  //   追加点合并（asr_job/transcribe_file 出口），此层兜住补转乱序、缓存
+  //   回放、OCR 截帧重复等到达序≠时间序场景并补齐已发尾段的 end 延伸。
+  const prevMerge = getSubtitlesRef()[insertIdx - 1];
+  if (prevMerge && prevMerge.text
+      && normSubText(prevMerge.text) === normSubText(sub.text)) {
+    const mPrevEnd = (typeof prevMerge.end === 'number' && isFinite(prevMerge.end)) ? prevMerge.end : (prevMerge.start || 0);
+    if (videoStart <= mPrevEnd + 2.0) {
+      prevMerge.end = Math.max(mPrevEnd, videoEnd);
+      // speaker 口径同后端 try_merge_seg：合并双方标注不一致则弃标
+      if (prevMerge.speaker != null && prevMerge.speaker !== sub.speaker) delete prevMerge.speaker;
+      log('ASR 字幕重复段并入前条 idx=', insertIdx - 1, 'text=', String(sub.text).slice(0, 40));
+      // overlay 与 ref 共享同一 sub 对象引用（overlay addSubtitle 不拷贝），
+      //   end 变更自动可见；同文注释已在前条收集过，无需重复
+      return;
+    }
+  }
 
   // 插入 getSubtitlesRef()
   getSubtitlesRef().splice(insertIdx, 0, sub);
@@ -1906,9 +1960,13 @@ export async function appendASRSubtitle(seg) {
   // 统一入口 collectAnnotations，避免与渲染槽位竞态覆盖缓存
   const anns = await collectAnnotations(sub);
   // 诊断日志：排查"ASR 字幕无生词注释，生词表空"
+  //   later=：本次判为"重复词轻注释"（isFirst=false）的条数——该值>0 而画面上
+  //   无高亮，即"注释重复生词"开关未开（渲染层按开关隐藏），并非注释管线故障；
+  //   anns=0 且 later=0 才是真的没算出注释（词典/去重/过滤器问题）。
   log('ASR 注释诊断 text=', JSON.stringify(sub.text.slice(0, 50)),
       'noAnn=', _noAnnotation, 'rank=', getRankThreshold(),
-      'anns=', anns.length, '总生词=', _allAnnotations.length);
+      'anns=', anns.length, 'later=', anns.filter((a) => a && a.isFirst === false).length,
+      'repeat=', getAnnotateRepeat(), '总生词=', _allAnnotations.length);
 }
 // ============================================================================
 // 渲染状态接驳导出（门面经此读写，等价于原同模块直接赋值）

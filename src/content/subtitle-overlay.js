@@ -8,9 +8,9 @@
 //      与文本提示、视频提示共用同一套配色变量，改色一处全局生效
 //
 // 模式控制：
-//   通过 chrome.storage.local 的 subtitleDetailMode 控制
-//   false（默认）= 侧邻注释，true = 详细注释
-//   与视频提示（sidebar.js）的详略模式同步：sidebar 切换详略时写入 storage，
+//   通过 chrome.storage.local 的 videoOverlayAnnMode 控制（SSOT，20261029 裁定）：
+//   'side'（默认）= 侧邻注释，'detail' = 详细注释
+//   与视频提示（videoSidebarAnnMode）各自持有唯一 key：侧栏详略按钮同时写两键，
 //   本模块监听 storage 变化自动切换渲染模式
 //
 // 设计要点：
@@ -645,11 +645,16 @@ async function renderSubtitle(subtitle) {
   //   触发的回调只需重画当前句；await 返回前触发的早回调（annsRef 未赋值）跳过——
   //   届时首次 applyAnns 已含其结果（同引用），不丢注释。
   let annsRef = null;
+  // opts.laterAnnotations 与侧栏（vs/subtitle-renderer.js#ensureAnnotations）同口径：
+  //   _seen 已见过的词产 isFirst=false 轻注释（只读 IDB，不发翻译请求），
+  //   是否渲染由"注释重复生词"开关在 collectAnnotateMatches 处决定。
+  //   此前漏传该 opts → 叠加字幕永远拿不到 later 条目，开关对叠加字幕形同虚设
+  //   （侧栏勾选后重复词有高亮，视频画面上却没有）。
   anns = await getAnnotations(subtitle.text, _rankThreshold, _seen, (ann) => {
     if (!annsRef || !_enabled || _lastKey !== (subtitle.start + ':' + subtitle.text)) return;
     applyAnns(subtitle, annsRef, annMode, subtitleEl, annEl);
     updateOverlayPosition();
-  }, PRIO_VIDEO);
+  }, PRIO_VIDEO, { laterAnnotations: true });
   annsRef = anns;
   // 词典未就绪期算出的注释不可信（全表外/全 pending，"冷装载期查询结果不可信"），
   //   不写缓存——词典就绪后同句重算才有真注释；词典就绪后的空数组是真无生词，
@@ -732,15 +737,14 @@ export function startOverlay(video, subtitles, options = {}) {
   //   videoOverlayAnnTemplate（第四栏字幕注释专用）
   _annTemplate = DEFAULT_ANN_TEMPLATE;
 
-  // 从 storage 读取详略模式（与视频提示同步）
-  // 视频内字幕的注释模式与视频提示的详略模式共用一个 storage key：
-  //   sidebar.js 切换详略时写入 subtitleDetailMode，本模块监听变化自动切换
+  // 从 storage 读取详略模式（SSOT，20261029 裁定：一个定义只有一处来源）：
+  //   本模块（视频叠加）唯一读 videoOverlayAnnMode，废弃兼容键 subtitleDetailMode
+  //   已全链删除（写入端 vs/bind-events.js、guide/sub-style.js 均只写新 key）
   if (chrome.storage?.local) {
     // 初始读取注释模板（与详略模式同批读取）；第514次同批补双语开关
     // （语言对由 lib/bilingual-trans.js 自持监听，此处不再读）
-    chrome.storage.local.get({ subtitleDetailMode: false, videoOverlayAnnMode: 'side', videoOverlayAnnTemplate: DEFAULT_ANN_TEMPLATE, overlayBilingual: false }, (res) => {
-      // 优先使用独立的 videoOverlayAnnMode，向后兼容 subtitleDetailMode
-      const mode = res.videoOverlayAnnMode || (res.subtitleDetailMode ? 'detail' : 'side');
+    chrome.storage.local.get({ videoOverlayAnnMode: 'side', videoOverlayAnnTemplate: DEFAULT_ANN_TEMPLATE, overlayBilingual: false }, (res) => {
+      const mode = res.videoOverlayAnnMode || 'side';
       _mode = mode;
       if (typeof res.videoOverlayAnnTemplate === 'string' && res.videoOverlayAnnTemplate.trim()) _annTemplate = res.videoOverlayAnnTemplate;
       // 双语字幕初始态
@@ -770,11 +774,6 @@ export function startOverlay(video, subtitles, options = {}) {
       if (changes.videoOverlayAnnMode) {
         _mode = changes.videoOverlayAnnMode.newValue || 'side';
         _lastKey = ''; // 强制重新渲染
-        if (_video && _enabled) onTimeUpdate();
-      } else if (changes.subtitleDetailMode && !changes.videoOverlayAnnMode) {
-        // 向后兼容：仅在无新 key 时回退
-        _mode = changes.subtitleDetailMode.newValue ? 'detail' : 'side';
-        _lastKey = '';
         if (_video && _enabled) onTimeUpdate();
       }
       // 字幕样式由引导页/侧栏写入 subtitleStyle，监听变化实时应用（无需刷新页面）。
@@ -936,6 +935,21 @@ export function setOverlayEnabled(enabled) {
  */
 export function setOverlayBilingual(on) {
   _bilingual = on === true;
+  _lastKey = '';
+  if (_video && _enabled) onTimeUpdate();
+}
+
+/**
+ * 设置"注释重复生词"开关（storage.annotateRepeat，与侧栏/网页提示同一开关）。
+ * 开关只影响渲染层（isFirst=false 条目是否包高亮），缓存粒度是"算没算过"：
+ * 翻转时必须清缓存并强制重渲染当前句，才让已有 later 判定按新开关上屏。
+ * _seen 不清——首现/后续的基准是本次观看会话的已见词集，清掉会把重复词
+ * 误判成首现。口径同 setOverlayEnabled 的"即时生效"。
+ * @param {boolean} on
+ */
+export function setAnnotateRepeat(on) {
+  _annotateRepeat = on === true;
+  _annotationsCache.clear();
   _lastKey = '';
   if (_video && _enabled) onTimeUpdate();
 }

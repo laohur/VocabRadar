@@ -29,6 +29,11 @@ import { CHAT_PANEL_ID } from '../../lib/chat.js';
 // 查询渲染核心与选段清洗（extractCleanSelText 供 showContextPanel 过滤插入节点，
 //   setLastQueryRange 保存 show in page 插入锚点——query-card.js 私有状态唯一写入口）
 import { renderQueryCard, extractCleanSelText, setLastQueryRange } from './query-card.js';
+// 本文件 ensurePanel 直接调 buildPanelHTML 建 shadow 骨架，必须有本地绑定。
+//   注意：下方 `export { buildPanelHTML } from './card-build.js'` 只是转发导出，
+//   **不会**在当前模块作用域创建绑定——只写 re-export 会让 ensurePanel 里
+//   buildPanelHTML 变成未声明全局，右键时抛 ReferenceError（查词面板拉不起来）。
+import { buildPanelHTML } from './card-build.js';
 
 // === 门面 re-export（符号名不变，既有引用方零改动） ===
 export {
@@ -154,7 +159,27 @@ export function positionPanel(clientX, clientY) {
   thState.panel.style.top = top + 'px';
 }
 
+// 面板全局监听一次性注册标志（第572次加固）：监听器原先注册在 ensurePanel 内部，
+//   宿主被页面拆出后重建面板会二次注册（mousedown 双跑；且旧监听闭包不持引用、
+//   回调动态读 thState，双注册纯属浪费）。提升为模块级注册一次，宿主重建后沿用。
+let _panelListenersBound = false;
+
 export function ensurePanel() {
+  // 第572次加固（右键报障"查询卡拉不起来"，用户 2026-10-29 确认结构自愈后仍复现）：
+  //   原守卫 `if (thState.panel) return;` 只判引用在手，不判宿主是否仍在文档里。
+  //   SPA 重挂载/页面脚本清扫 documentElement 子节点时宿主被拆出 DOM（isConnected
+  //   false），后续渲染全打在游离节点上——卡片永不可见，query-card.js 的影子内容
+  //   自愈救不回（重建的是 shadow 内容，宿主本身不在文档）。处置：引用在手但已
+  //   游离 → remove 旧宿主、置 null，走下方重建；另清同名孤儿宿主（扩展重载后
+  //   旧实例残留，新实例 thState.panel 为空时 getElementById 命中的就是孤儿）。
+  if (thState.panel && !thState.panel.isConnected) {
+    try { thState.panel.remove(); } catch (_) {}
+    thState.panel = null;
+  }
+  const orphan = document.getElementById(PANEL_ID);
+  if (orphan && orphan !== thState.panel) {
+    try { orphan.remove(); } catch (_) {}
+  }
   if (thState.panel) return;
   thState.panel = document.createElement('div');
   thState.panel.id = PANEL_ID;
@@ -180,6 +205,9 @@ export function ensurePanel() {
   const shadow = thState.panel.attachShadow({ mode: 'open' });
   shadow.innerHTML = buildPanelHTML();
   document.documentElement.appendChild(thState.panel);
+  // 监听一次性注册（第572次加固，见 _panelListenersBound 注释）：重建面板时
+  //   直接沿用既有监听——回调内动态读 thState.panel/hidePanel，不闭包旧宿主。
+  if (_panelListenersBound) return;
   // 点击外部自动关闭（用户要求"右键的查询菜单无法消失，应当点击别处自动消失"——立即关闭，不接延迟计时）。
   //   用 document mousedown capture 监听 + composedPath 处理 shadow DOM boundary
   //   （thState.panel 内是 shadow 子元素，e.target 冒泡到 host 时被重定向，直接比
@@ -206,7 +234,8 @@ export function ensurePanel() {
     }
   }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && thState.panel.style.display !== 'none') hidePanel();
+    // thState.panel null 守卫（第572次）：Escape 按下时宿主可能尚未创建
+    if (e.key === 'Escape' && thState.panel && thState.panel.style.display !== 'none') hidePanel();
   });
 }
 

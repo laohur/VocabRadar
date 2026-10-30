@@ -413,11 +413,11 @@
   color: var(--beaver-on-primary-container);
 }
 
-/* 语言设置浮层：默认隐藏，.show 类显示 */
+/* 语言设置浮层：默认隐藏，.show 类显示（top 贴紧凑顶行下沿 32px） */
 #beaver-web-sidebar .beaver-web-lang-panel {
   display: none;
   position: absolute;
-  top: 44px;
+  top: 36px;
   right: 12px;
   z-index: 20;
   min-width: 220px;
@@ -506,7 +506,7 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 200px;
-  padding: 8px 20px;
+  padding: 6px 12px;
   text-align: center;
   cursor: pointer;
   color: var(--beaver-text-soft);
@@ -559,8 +559,8 @@
   background: var(--beaver-btn-bg);
   border: none;
   border-radius: var(--beaver-radius-sm);
-  padding: 6px 8px;
-  min-height: 30px;
+  padding: 4px 8px;
+  min-height: 26px;
   cursor: pointer;
   color: var(--beaver-text-soft);
   box-shadow: var(--beaver-shadow-1);
@@ -1194,8 +1194,8 @@
 
 #beaver-web-sidebar .beaver-web-action-btn {
   flex: 1;
-  padding: 6px 8px;
-  min-height: 30px;
+  padding: 4px 8px;
+  min-height: 26px;
   border: none;
   background: var(--beaver-btn-bg);
   border-radius: var(--beaver-radius-sm);

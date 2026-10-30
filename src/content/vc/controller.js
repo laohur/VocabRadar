@@ -64,9 +64,9 @@ function getSettings() {
       rankThresholdMax: 0,   // 词频范围上界，0/缺省=不限制（默认全表频段）
       // 缺键会让 subtitle-overlay 真值守卫不清空但也从不 setMyWords（My Words 过滤失效）
       myWords: { new: [], known: [] },
-      learnLanguage: 'en',   // 所学语言（默认选轨四层链第2层：原始→目标→界面→释义）
+      learnLanguage: 'en',   // 所学语言（默认选轨唯一依据，20261029 裁定）
       meaningLanguage: 'zh',   // 释义语言
-      uiLanguage: 'en',      // 界面语言（默认选轨四层链第3层）
+      uiLanguage: 'en',      // 界面语言（不参与选轨）
       sidebarEnabled: true,  // 侧栏开关，默认显示
       annotateRepeat: false  // overlay-only 模式直启 overlay 时透传注释重复生词开关
     }, resolve);
@@ -77,9 +77,8 @@ function getSettings() {
 //   根因：startVideoController 是一次性拉取，settings.learnLanguage 被本轮闭包固定，
 //   popup 改语言后侧栏仍显示旧语言轨道（词典/侧栏注释层已各自跟随，唯独字幕轨不换）。
 //   落点复用 ttHandler：侧栏 updateSubtitles / overlay-only startOverlay（自清场可重入）。
-//   第518次扩到 B站（此前仅 YouTube）：B站选轨链补齐 原始→目标→界面→释义 后，
-//   无原始 ai- 轨的视频里改学习语言才会换轨，重拉才有意义；有原始轨时按裁定
-//   （用户手选最高优 > 默认链原始优先）通常仍选原轨，重拉幂等无害。
+//   20261029 裁定后重拉语义：新语言无 learn 轨（pickedIndex=-1）→ 清旧语言字幕 +
+//   下拉刷新（旧语言继续扫词违背"不是用户选定的语言就不应该注释"）。
 //   防抖/竞态：_langPullSeq 丢弃连续切换的过期拉取；_requestId 校验丢弃换集后旧拉取。
 let _langPullSeq = 0;
 async function rePullSubtitlesForLang() {
@@ -91,22 +90,35 @@ async function rePullSubtitlesForLang() {
     const video = await waitForVideo();
     let result = null;
     if (vcState.currentPlatform === PLATFORM.YOUTUBE) {
-      result = await getYouTubeSubtitles(settings.learnLanguage, settings.meaningLanguage, settings.uiLanguage);
+      result = await getYouTubeSubtitles(settings.learnLanguage);
     } else if (vcState.currentPlatform === PLATFORM.BILIBILI) {
-      result = await getBilibiliSubtitles(settings.uiLanguage, settings.learnLanguage, settings.meaningLanguage);
+      result = await getBilibiliSubtitles(settings.learnLanguage);
     } else {
       return;   // generic 无官方轨，语言切换只影响注释层（已由侧栏自身处理）
     }
     if (seq !== _langPullSeq || reqAtStart !== _requestId) return;   // 过期拉取丢弃
+    const sup = await suppressionFor(location);
     const subs = result ? (Array.isArray(result) ? result : (result.subtitles || [])) : [];
     if (!subs.length) {
-      console.log('[VocabRadar][video-controller] 语言切换重拉无字幕，保留现状（ASR/无字幕兜底不变）');
+      // 20261029 裁定：pickedIndex=-1（无 learn 轨）= 明确"不启用"信号——旧语言
+      //   字幕继续扫词违背裁定，清空并刷新下拉（轨道列表留下拉手选、选中态空白）。
+      //   result=null（获取失败）或 pickedIndex>=0（命中但内容暂空）仍保留现状防误清。
+      if (result && !Array.isArray(result) && result.pickedIndex === -1 && !sup.videoSidebar) {
+        setUserPickedTrack(null);
+        setUserPickedASR(false);
+        await updateSubtitles([]);
+        if (result.tracks && result.tracks.length) {
+          const fetchFn = (vcState.currentPlatform === PLATFORM.BILIBILI) ? fetchBilibiliTrack : fetchYouTubeTrack;
+          setTracks(result.tracks, -1, fetchFn);
+        }
+      } else {
+        console.log('[VocabRadar][video-controller] 语言切换重拉无字幕，保留现状（ASR/无字幕兜底不变）');
+      }
       return;
     }
     console.log('[VocabRadar][video-controller] 学习语言切换 → 重拉轨道成功: ' + subs.length + ' 条 (' + settings.learnLanguage + ')');
-    const sup = await suppressionFor(location);
     if (!sup.videoSidebar) {
-      // 第421次：改语言=用户主动重置，旧手选轨道失效（新语言走四层链默认）；
+      // 改语言=用户主动重置，旧手选轨道失效（新语言按 learn 层重新定轨）；
       //   且此前重拉只 updateSubtitles 不动下拉，下拉选中态 stale（仍显示旧轨）。
       //   先 updateSubtitles（自动链看到字幕即空转）再 setTracks 刷新下拉。
       setUserPickedTrack(null);
@@ -371,7 +383,7 @@ export async function startVideoController(platform) {
           if (_ttRetryCount >= 3) return;            // 每视频限 3 次防风暴
           _ttRetryCount += 1;
           console.log('[VocabRadar][video-controller] timedtext 捕获信号 → 重拉 YouTube 轨道（第 ' + _ttRetryCount + '/3 次）');
-          const result2 = await getYouTubeSubtitles(settings.learnLanguage, settings.meaningLanguage, settings.uiLanguage);
+          const result2 = await getYouTubeSubtitles(settings.learnLanguage);
           if (myRequestId !== _requestId) return;    // 重拉期间换集，丢弃
           const subs2 = result2 ? (Array.isArray(result2) ? result2 : (result2.subtitles || [])) : [];
           if (!subs2.length) {
@@ -416,7 +428,7 @@ export async function startVideoController(platform) {
           if (_ttRetryCount >= 3) return;
           _ttRetryCount += 1;
           console.log('[VocabRadar][video-controller] B站字幕捕获信号 → 重拉轨道（第 ' + _ttRetryCount + '/3 次）');
-          const result2 = await getBilibiliSubtitles(settings.uiLanguage, settings.learnLanguage, settings.meaningLanguage);
+          const result2 = await getBilibiliSubtitles(settings.learnLanguage);
           if (myRequestId !== _requestId) return;
           const subs2 = result2 ? (Array.isArray(result2) ? result2 : (result2.subtitles || [])) : [];
           if (!subs2.length) {
@@ -448,10 +460,10 @@ export async function startVideoController(platform) {
 
     // waitForVideoReady 与字幕获取并行：字幕获取不依赖 video.duration
     // 超时降级：video 未就绪仍继续取字幕（overlay 跳转可能延迟，但 sidebar 字幕可显示）
-    // 默认选轨四层链（原始→目标→界面→释义，第421/518次裁定）：两平台同参对齐
+    // 默认选轨仅 learn 层（20261029 裁定：语言对最高优先）：两平台同参对齐
     const subtitlesPromise = (platform === PLATFORM.BILIBILI)
-      ? getBilibiliSubtitles(settings.uiLanguage, settings.learnLanguage, settings.meaningLanguage)
-      : getYouTubeSubtitles(settings.learnLanguage, settings.meaningLanguage, settings.uiLanguage);
+      ? getBilibiliSubtitles(settings.learnLanguage)
+      : getYouTubeSubtitles(settings.learnLanguage);
 
     try {
       await waitForVideoReady(video);
@@ -504,10 +516,20 @@ export async function startVideoController(platform) {
         console.log('[VocabRadar][video-controller] overlay-only：该视频无字幕，无叠加内容');
         return;
       }
-      // 不再自动启动 ASR，避免每次刷新都自动选中语音识别；先尝试加载 ASR 缓存
-      if (await loadASRCacheIfAny()) {
-        _subOk = true;   // ASR 缓存已上屏，timedtext 重拉不再触发
-      } else {
+      // 不自动全量启动 ASR，避免每次刷新都自动识别；但缓存命中须与主路径同口径：
+      // 加载缓存 + 覆盖率不足自动续识别（20261029 修复：旧 loadASRCacheIfAny 只加载
+      // 不续识别，字幕停在缓存末尾，后半视频无字幕行，生词扫描"扫到一半就不扫了"）。
+      try {
+        const asrResult = await loadASRCacheWithCoverage();
+        if (asrResult.loaded) {
+          console.log('[VocabRadar][video-controller] ASR 缓存命中(无字幕视频), 优先加载 (coverage=' + asrResult.coverage.toFixed(2) + ')');
+          selectASRTrackAndContinue(asrResult.coverage);
+          _subOk = true;   // ASR 缓存已上屏，timedtext 重拉不再触发
+        } else {
+          showNoSubtitle();
+        }
+      } catch (e) {
+        console.error('[VocabRadar][video-controller] ASR 缓存加载失败:', e);
         showNoSubtitle();
       }
       return;
@@ -538,8 +560,8 @@ export async function startVideoController(platform) {
       return;
     }
 
-    // YouTube 返回 {tracks, subtitles, pickedIndex}；B站返回数组（兼容）
-    let subtitles, tracks = null, pickedIndex = 0;
+    // 两平台统一返回 {tracks, subtitles, pickedIndex}（pickedIndex=-1=无 learn 轨不启用）
+    let subtitles, tracks = null, pickedIndex = -1;
     if (Array.isArray(result)) {
       subtitles = result;
     } else {
@@ -548,8 +570,8 @@ export async function startVideoController(platform) {
       pickedIndex = result.pickedIndex;
     }
 
-    // 用户要求"asr的结果要记住并且应当优先加载"：ASR 缓存 > 四层链选轨字幕 >
-    // fetch 第一条 > 空。有 ASR 缓存时优先加载（不完整自动继续识别），
+    // 用户要求"asr的结果要记住并且应当优先加载"：ASR 缓存 > learn 层选轨字幕 >
+    // 选中轨重试 > 空。有 ASR 缓存时优先加载（不完整自动继续识别），
     // 无缓存才回退到普通字幕轨道。
     const fetchFn = (platform === PLATFORM.BILIBILI) ? fetchBilibiliTrack : fetchYouTubeTrack;
 
@@ -564,30 +586,36 @@ export async function startVideoController(platform) {
         selectASRTrackAndContinue(asrResult.coverage);
         _subOk = true;   // ASR 缓存已上屏，timedtext 重拉不再触发
       } else if (subtitles && subtitles.length > 0) {
-        // 2. 无 ASR 缓存：直接用 getYouTubeSubtitles 四层链选轨结果上屏。
-        //    第421次废除本地 learnLanguage 二次匹配（旧分支2）：它无视链里更高优先的
-        //    原始语言层，强行改选目标语言轨——用户裁定链序 原始→目标→界面→释义，
-        //    本地重匹配让目标层永远抢占原始层（"改了语言还是按英语扫"根因之一）。
-        console.log('[VocabRadar][video-controller] 使用默认选轨(四层链)字幕:', subtitles.length, '条, pickedIndex=', pickedIndex);
+        // 2. 无 ASR 缓存：直接用选轨（仅 learn 层）结果上屏。
+        //    第421次废除本地 learnLanguage 二次匹配；20261029 裁定链收窄为仅
+        //    learn 层（语言对最高优先，不是用户选定的语言就不应该注释）。
+        console.log('[VocabRadar][video-controller] 使用默认选轨(learn层)字幕:', subtitles.length, '条, pickedIndex=', pickedIndex);
         await updateSubtitles(subtitles);
         _subOk = true;   // 字幕已上屏，timedtext 重拉不再触发
         setTracks(tracks, pickedIndex, fetchFn);
-      } else if (tracks && tracks.length > 0 && fetchFn) {
-        // 4. 有轨道但字幕为空：尝试 fetch 第一条
-        console.log('[VocabRadar][video-controller] 字幕为空, 尝试 fetch 第一条轨道');
+      } else if (tracks && tracks.length > 0 && fetchFn && Number.isInteger(pickedIndex) && pickedIndex >= 0) {
+        // 3. 有轨道且链内已选中（pickedIndex>=0）但字幕为空：重试拉选中轨一次
+        console.log('[VocabRadar][video-controller] 字幕为空, 重试 fetch 选中轨道 #' + pickedIndex);
         try {
-          const newSubs = await fetchFn(tracks[0]);
+          const newSubs = await fetchFn(tracks[pickedIndex]);
           if (newSubs && newSubs.length > 0) {
             await updateSubtitles(newSubs);
             _subOk = true;   // 字幕已上屏，timedtext 重拉不再触发
-            setTracks(tracks, 0, fetchFn);
+            setTracks(tracks, pickedIndex, fetchFn);
           } else {
             showNoSubtitle();
           }
         } catch (e) {
-          console.error('[VocabRadar][video-controller] fetch 第一条轨道失败:', e);
+          console.error('[VocabRadar][video-controller] fetch 选中轨道失败:', e);
           showNoSubtitle();
         }
+      } else if (tracks && tracks.length > 0) {
+        // 4. pickedIndex=-1（无 learn 轨，20261029 裁定）：默认字幕不启用——
+        //    不再 fetch 第一条（旧兜底违背"不是用户选定的语言就不应该注释"）。
+        //    轨道列表仍进下拉（选中态空白）供手选，显示"无字幕"提示。
+        console.log('[VocabRadar][video-controller] 无学习语言轨道, 不启用默认字幕（可下拉手选）');
+        setTracks(tracks, -1, fetchFn);
+        showNoSubtitle();
       } else {
         // 5. 啥都没有
         showNoSubtitle();

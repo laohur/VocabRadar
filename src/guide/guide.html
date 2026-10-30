@@ -61,6 +61,9 @@
           <span class="group-name" data-key="groupGlobal">全局参数</span>
         </div>
         <div class="group-body">
+          <!-- 2026-10-30（用户令"恢复"）：词频下界/上界 + 注释表外词/重复生词 四项合并回一行
+               （2026-10-29 的拆四行作废）；注释语言之后新增语言列表档位
+               （langListTier，小/中/大档决定目标/释义语言列表） -->
           <div class="field-row">
             <div class="field">
               <label for="uiLang" data-key="fieldUiLang">界面语言</label>
@@ -74,6 +77,12 @@
               <label for="meaningLanguage" data-key="fieldTarget">注释语言（用来释义）</label>
               <select id="meaningLanguage"></select>
             </div>
+            <div class="field">
+              <label for="langTier" data-key="fieldLangTier">语言列表档位</label>
+              <select id="langTier"></select>
+            </div>
+          </div>
+          <div class="field-row">
             <div class="field">
               <label for="rankThreshold" data-key="fieldThreshold">词频下界</label>
               <input id="rankThreshold" type="number" min="0" step="1000">
@@ -157,10 +166,18 @@
               <textarea id="chatWordPrompt" rows="3" style="width:100%; resize:vertical;"></textarea>
             </div>
           </div>
+          <!-- 2026-10-28：视频字幕 vs 网页正文拆分。字幕可能混合多位说话人，模板强调不得归一；
+               网页正文无说话人概念，套字幕模板反而误导。各一个 textarea，独立存 storage。 -->
           <div class="field-row tight">
             <div class="field" style="flex:1 1 480px;">
-              <label for="chatSidebarPrompt" data-key="fieldChatSidebarPrompt">侧栏提示词（{lang} = 释义语言；正文作为上下文另行发送）</label>
-              <textarea id="chatSidebarPrompt" rows="3" style="width:100%; resize:vertical;"></textarea>
+              <label for="chatVideoSubtitlePrompt" data-key="fieldChatVideoSubtitlePrompt">视频侧栏字幕提示词（{lang} = 释义语言；字幕可能混合多位说话人，不得归一）</label>
+              <textarea id="chatVideoSubtitlePrompt" rows="3" style="width:100%; resize:vertical;"></textarea>
+            </div>
+          </div>
+          <div class="field-row tight">
+            <div class="field" style="flex:1 1 480px;">
+              <label for="chatTextSidebarPrompt" data-key="fieldChatTextSidebarPrompt">文本侧栏正文提示词（{lang} = 释义语言；正文作为上下文另行发送）</label>
+              <textarea id="chatTextSidebarPrompt" rows="3" style="width:100%; resize:vertical;"></textarea>
             </div>
           </div>
           <!-- 2026-09-02 Background 行细项紧邻：标签与填空紧邻，不再推至行尾 -->

@@ -47,7 +47,7 @@ export function isASRActive() {
   return !!_asrActive;
 }
 // 视频内字幕 overlay：sidebar 负责启动/同步字幕到 overlay，ASR 新增字幕也实时同步
-import { startOverlay, stopOverlay, setSubtitles as overlaySetSubtitles, setOverlayEnabled as overlaySetEnabled, setRankThreshold as overlaySetRank } from './subtitle-overlay.js';
+import { startOverlay, stopOverlay, setSubtitles as overlaySetSubtitles, setOverlayEnabled as overlaySetEnabled, setRankThreshold as overlaySetRank, setAnnotateRepeat as overlaySetAnnotateRepeat } from './subtitle-overlay.js';
 // 停用规则（Deactivate）——「视频叠加字幕」规则对 overlay 生效与否的唯一否决点
 //   （init 读值/按钮切换/跨标签同步三处消费 _overlayRuleSup）；
 //   匹配/存储逻辑唯一来源 lib/deactivate.js
@@ -92,7 +92,7 @@ import { applyColorSettings, applyAnnStyle, refreshAnnPoolCss } from './vs/ann-s
 import { stopASRInternal, loadASRCacheIfAny, loadASRCacheWithCoverage, selectASRTrackAndContinue } from './vs/asr-flow.js';
 export { loadASRCacheIfAny, loadASRCacheWithCoverage, selectASRTrackAndContinue };
 // 轨道下拉/自动加载链路/选轨处理（setTracks 经门面 export 接驳导出）
-import { setTracks, ensureASRTrackOption } from './vs/tracks.js';
+import { setTracks, ensureASRTrackOption, isOCRTrackSelected } from './vs/tracks.js';
 export { setTracks };
 // 朗读/查询/learn 草稿/自动识别
 import { autoStartASR } from './vs/actions.js';
@@ -236,6 +236,9 @@ async function loadSettings() {
       hintAnnotationFg: '#2e6b43',
       annotateOov: false,   // 注释表外词，默认不选
       annotateRepeat: false,  // 注释重复生词，默认不选（仅注释首次出现）
+      // 同义镜像键（popup 的复选框 id 是 hintLaterEnabled）：引导页双写两键，
+      //   此处一并声明默认值，读取口径见 _cfgReady 的 `annotateRepeat || hintLaterEnabled`。
+      hintLaterEnabled: false,
       // 样式兜底默认 'green-background'（storage 空时生效；真值锚点见 lib/styles.js
       //   的 ANN_DEFAULT_STYLE 常量——classic/eager 场景不便 import，字面量为镜像）
       annotationStyle: 'green-background',
@@ -389,7 +392,7 @@ export async function startSidebar(video, options = {}) {
     _asrCacheLoaded = false;
     _userPickedASR = false;  // 换集重置用户 ASR 选中标记（stopASRInternal 已清，此处双保险）
     _userPickedOCR = false;  // 换集重置用户 OCR 选中标记
-    _userPickedTrack = null;  // 换集重置用户手选轨道（新集走四层链默认）
+    _userPickedTrack = null;  // 换集重置用户手选轨道（新集走 learn 层默认选轨）
     setNoSubAutoCollapseDone(false);  // 换集重置自动折叠配额
     // 换集时立即清空生词表 DOM，与字幕区 showLoading 同步重置——否则若新字幕
     //   未到达（换集检测失败），旧生词条目残留面板，造成「字幕区是新的、生词表是旧的」错位。
@@ -466,14 +469,14 @@ export async function startSidebar(video, options = {}) {
       /* 内嵌形态高度硬上限：外框任何时刻不超一屏（与 sidebar.css 同步；
          JS 高度管理失效时防字幕全量渲染撑开容器） */
       #beaver-sidebar:not([data-mode="float"]):not(.beaver-collapsed){max-height:calc(100vh - 16px)!important;}
-      #beaver-sidebar .beaver-header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:var(--beaver-bg-soft,#f5f8f3);flex-shrink:0;}
+      #beaver-sidebar .beaver-header{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;background:var(--beaver-bg-soft,#f5f8f3);flex-shrink:0;}
       #beaver-sidebar .beaver-tabs{display:flex;background:var(--beaver-bg-soft,#f5f8f3);flex-shrink:0;}
       /* 工具栏 hidden 规则 + 非面板行 flex-shrink:0（与 sidebar.css 一致，防缓存缺规则） */
       #beaver-sidebar [data-tab-toolbar].hidden,#beaver-sidebar .beaver-toolbar.hidden{display:none!important;}
       #beaver-sidebar .beaver-toolbar{flex-shrink:0;}
       #beaver-sidebar .beaver-asr-progress{flex-shrink:0;}
       #beaver-sidebar .beaver-footer{flex-shrink:0;}
-      #beaver-sidebar .beaver-tab{flex:1;padding:8px 12px;text-align:center;cursor:pointer;color:var(--beaver-text-soft,#424942);font-size:0.9em;}
+      #beaver-sidebar .beaver-tab{flex:1;padding:6px 12px;text-align:center;cursor:pointer;color:var(--beaver-text-soft,#424942);font-size:0.9em;}
       #beaver-sidebar .beaver-tab.active{color:var(--beaver-on-primary-container,#0d2014);background:var(--beaver-primary-light,#a8e6cf);}
     `;
     document.head.appendChild(criticalStyle);
@@ -602,7 +605,10 @@ export async function startSidebar(video, options = {}) {
     _myWords = settings.myWords || { new: [], known: [] };
     setMyWords(_myWords.new, _myWords.known);
     _annotateOov = settings.annotateOov === true;
-    _annotateRepeat = settings.annotateRepeat === true;
+    // 反思（2026-10-30）：annotateRepeat 与 hintLaterEnabled 是同一个"注释重复生词"开关的两个键名。
+    //   引导页双写，popup 已修正为双写；老版本 popup 只写过 hintLaterEnabled，
+    //   存量用户 storage 里可能只有后者为 true，故此处必须兼容或关系，否则升级后开关"自动变关"。
+    _annotateRepeat = settings.annotateRepeat === true || settings.hintLaterEnabled === true;
     // 视频侧栏读 videoAnnTemplate（videoAnnotationStyle 栏专用键，与文本侧栏独立）
     setAnnTemplate(settings.videoAnnTemplate);
     // 完整写入 4 组配色变量（first/later/ann 的 bg+fg），缺任一组则 popup 改色后
@@ -612,8 +618,10 @@ export async function startSidebar(video, options = {}) {
     // 个性化/用户条目规则先行注入（类切换即时生效）
     refreshAnnPoolCss(settings.annotationCustom, settings.annotationUserStyles);
     applyAnnStyle(settings.videoAnnotationStyle);
-    // 从 storage 读取注释模式（引导页 radio 或 Detail 按钮写入）
-    const annMode = settings.videoSidebarAnnMode || (settings.subtitleDetailMode ? 'detail' : 'side');
+    // 从 storage 读取注释模式（引导页 radio 或 Detail 按钮写入）。
+    //   SSOT（20261029 裁定）：侧栏唯一读 videoSidebarAnnMode，废弃兼容键
+    //   subtitleDetailMode 已全链删除
+    const annMode = settings.videoSidebarAnnMode || 'side';
     setDetailMode(annMode === 'detail');
     const detailBtn2 = _root.querySelector('#beaver-detail');
     if (detailBtn2) detailBtn2.classList.toggle('active', getDetailMode());
@@ -629,6 +637,18 @@ export async function startSidebar(video, options = {}) {
   if (chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
+      // 注释重复生词开关热更新（引导页单开关双写 hintLaterEnabled + annotateRepeat）：
+      //   此前只在上方 _cfgReady 启动时读一次，用户改开关后必须刷新页面才生效。
+      //   侧栏高亮按开关渲染，翻转即重绘（注释缓存里已有 isFirst=false 轻注释，
+      //   无需清 _seenWords 重算——清掉反而把重复词误判为首现）；叠加字幕同步同一开关。
+      if ('annotateRepeat' in changes || 'hintLaterEnabled' in changes) {
+        const raw = ('annotateRepeat' in changes)
+          ? changes.annotateRepeat.newValue
+          : changes.hintLaterEnabled.newValue;
+        _annotateRepeat = raw === true;
+        try { rerenderSlotsFromCache(); } catch (_) { /* ignore */ }
+        try { overlaySetAnnotateRepeat(_annotateRepeat); } catch (_) { /* ignore */ }
+      }
       const colorKeys = ['hintFirstBg', 'hintFirstFg', 'hintLaterBg', 'hintLaterFg', 'hintAnnotationBg', 'hintAnnotationFg', 'videoSidebarAnnMode'];
       if (!colorKeys.some((k) => k in changes) && !('videoAnnotationStyle' in changes) && !('videoAnnTemplate' in changes)
         && !('annotationCustom' in changes) && !('annotationUserStyles' in changes)) return;
@@ -709,7 +729,7 @@ if (typeof window !== 'undefined' && !window.__vrRebuildRelisten) {
     }
   });
 }
-export async function updateSubtitles(subtitles) {
+export async function updateSubtitles(subtitles, opts = {}) {
   if (!_root) {
     log('updateSubtitles: 骨架未启动, 忽略');
     return;
@@ -720,6 +740,17 @@ export async function updateSubtitles(subtitles) {
   //   不会走到这里被拦——守卫只挡"运行中覆盖"。
   if (_asrActive) {
     log('updateSubtitles: ASR 运行中，忽略原生字幕覆盖（', (subtitles || []).length, '条）');
+    return;
+  }
+  // OCR 伪轨选中守卫：面板当前归 OCR 轨所有（sel.value=ocrIdx），常规字幕的异步
+  //   到达（timedtext 捕获重拉、飞行中轨道下载完成、语言切换重拉、ASR 缓存预加载）
+  //   不得整块重绘——否则"下拉=OCR 轨、面板=常规字幕"失同步，用户再点 📷 时
+  //   isOCRTrackSelected() 误报 true → appendASRSubtitle 把 OCR 段插入常规字幕
+  //   列表（20261029 用户报告"点了 OCR 没切轨反而插入字幕"根因）。与 _asrActive
+  //   守卫同思路。ASR 启动会先把 sel.value 切到 ASR 伪轨（asr-flow.js），不受此挡。
+  //   force:true 仅供 tracks.js OCR 分支自调用（OCR store 全量上屏）绕过本守卫。
+  if (!opts.force && isOCRTrackSelected()) {
+    log('updateSubtitles: OCR 轨选中中，忽略常规字幕覆盖（', (subtitles || []).length, '条）');
     return;
   }
   // _asrCacheLoaded 重置放这里而非 renderSubtitlePanel：只有字幕被替换时才重置

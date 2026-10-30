@@ -11,7 +11,7 @@
 // =============================================================================
 
 import { lookupFull } from '../../lib/dictionary.js';
-import { translate, getLastTranslateChannel } from '../../lib/translator.js';
+import { translate, translateSentence, getLastTranslateChannel } from '../../lib/translator.js';
 // primeTranslator：查词/OCR 面板打开即用户手势上下文，此时机创建内置翻译实例
 //   （Chrome Translator API 的 create() 需 user activation），创建后自动注释场景复用
 //   （translate 无需手势）——prime 入口仍在 panel.js（showContextPanel/OCR）。
@@ -210,8 +210,18 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
       // ②词典外 → 翻译整个选区
       q('.phonetic-row').textContent = '';
       q('.trans-row').innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
+      // ③多词/长文判定（第570次自翻译后分词处前移分流）：多词走句翻译
+      //   translateSentence——句缓存 30 天过期、不写词典（旧实现借道 translate()
+      //   把整句译文按 word|lang 主键永久写进词典，"多词仅翻译"注释与实现不符
+      //   的词典污染就此根治）；单词 OOV 仍走 translate() 入词典。
+      const tokens = String(trimmed).split(/[\s\u3000]+/).filter((s) => /[A-Za-z\u00C0-\u024F]/.test(s));
+      const isMultiWord = tokens.length > 1 || trimmed.length > 24;
       let translated = null;
-      try { translated = isContextValid() ? await translate(trimmed, true) : null; } catch (e) { translated = null; }
+      try {
+        translated = isContextValid()
+          ? await (isMultiWord ? translateSentence(trimmed) : translate(trimmed, true))
+          : null;
+      } catch (e) { translated = null; }
       if (alive()) {
         q('.trans-row').textContent = translated || '';
         // 词典外＝文段翻译路径——整段译文入缓存，标记来源（插入时插整段）
@@ -220,9 +230,7 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
         const ch = getLastTranslateChannel();
         console.log(`[VocabRadar][text-hint] 右键翻译(词典外, len=${trimmed.length}): ${translated ? '成功' : '失败'}${ch ? ' 渠道:' + ch : ''}`);
       }
-      // ③翻译后分词：多词仅翻译；单词则入词典并补全属性
-      const tokens = String(trimmed).split(/[\s\u3000]+/).filter((s) => /[A-Za-z\u00C0-\u024F]/.test(s));
-      const isMultiWord = tokens.length > 1 || trimmed.length > 24;
+      // 单词 OOV：补全属性（词阶/原形/注音）
       if (!isMultiWord && translated && isContextValid()) {
         const info = await queryWordForPanel(lower, trimmed);
         if (info && info.isWord && alive()) {

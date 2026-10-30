@@ -1,66 +1,51 @@
 // 界面语言 i18n 模块
-// 支持前十大语言（按网民人数，顺序由用户给定）：en/zh/fr/es/pt/ja/ru/id/ar/hi
+// 界面语言十语（用户给定顺序 2026-10-29）：zh/en/fr/de/it/ja/ko/pt/ru/es
 // 完整翻译：en/zh；其他8种语言回退到 en（界面文案翻译待补充，语言名称已本地化）
 // 存储 key: uiLanguage，默认 'en'。
 //
 // 反思（2026-08-02）：
 //   - 旧版仅支持 en/zh 切换（toggleLang 二选一），用户要求改为下拉菜单支持前十大语言
 //   - 界面文案本地化工作量较大（每语言约80条 key），先实现结构支持
-//     + en/zh 完整翻译 + 其他8种语言的语言名称本地化
+//     + en/zh 完整翻译 + 其他语言的语言名称本地化
 //   - 切换到未完整翻译的语言时，未命中 key 回退到 en，保证界面可用
 //
 // 反思（2026-08-02 修正）：
 //   - 初版把 UI_LANGS 同时用于 UI语言+目标语言+释义语言（均仅10种）
 //   - 用户反馈"界面十大预言，目标和释义语言有几十种"
 //   - 拆分为两个常量：
-//     (a) UI_LANGS：前10种语言，仅用于 #uiLangSelect 界面语言下拉菜单
-//     (b) TRANSLATE_LANGS：42种语言（wordfreq small_*.msgpack.gz 全部），
-//         用于 #learnLanguage（目标语言）和 #meaningLanguage（释义语言）下拉菜单
-//   - LANG_NAMES 扩展到全部42种语言，便于下拉菜单显示本地化名称
+//     (a) UI_LANGS：仅用于 #uiLangSelect 界面语言下拉菜单
+//     (b) TRANSLATE_LANGS：目标/释义语言列表
+//   - LANG_NAMES 扩展，便于下拉菜单显示本地化名称
 //   - （第二百二十五次：旧别名 SUPPORTED_LANGS 已随命名清查删除，全库统一只用 UI_LANGS）
+//
+// 2026-10-29 三档语言列表（用户四项裁定）：
+//   - UI_LANGS 改为 zh/en/fr/de/it/ja/ko/pt/ru/es（用户给定顺序）
+//   - 旧 TRANSLATE_LANGS（110 语常量）退役——目标/释义语言列表改由 langListTier
+//     档位决定（small/middle/large，storage 单键，"形式不变内容变"）：
+//     小档内置 src/lib/langlists.js SMALL_LANGS（43 语），中/大档运行时经 SW
+//     WF_LANGS 拉取 VocabFreq README.md 语言表解析（见 background/sw/wf.js）。
+//   - "只记住小档，其他靠加载"：扩展仅内置小档，其余档位按需加载
+//   - LANG_NAMES / LANG_NAMES_EN 保留为下拉显示名兜底（语言列表中未命中的
+//     语言直接显示码或 README 自称名）
 
-// === UI 语言列表：前十大语言（按网民人数口径，顺序由用户给定） ===
+// === UI 语言列表：十语（用户给定顺序 2026-10-29） ===
 // 仅用于 #uiLangSelect 界面语言下拉菜单；popup.html 硬编码 option 需与此同步
 // ws/vs 端下拉按字母序展示（[...UI_LANGS].sort()），引导页按本数组原序展示
 // 更正（2026-10-10）：
 //   - 原注"按总使用人数从大到小排"不实：口径应为网民人数，具体顺序由用户给定
 //   - 原注"与 preprocess.mjs UI_LANGS 一致"已失效——preprocess.mjs 现复制全部
 //     wordfreq 文件，已无前十列表
-export const UI_LANGS = ['en', 'zh', 'fr', 'es', 'pt', 'ja', 'ru', 'id', 'ar', 'hi'];
+export const UI_LANGS = ['zh', 'en', 'fr', 'de', 'it', 'ja', 'ko', 'pt', 'ru', 'es'];
 
 // （第二百二十五次：旧别名 SUPPORTED_LANGS 已删除——全库引用已统一为 UI_LANGS）
-
-// === 目标/释义语言列表：词频源 VocabFreq（HF dataset vocabradar/VocabFreq，111 语）覆盖的语言 ===
-// 用于 #learnLanguage 和 #meaningLanguage 下拉菜单
-// 词频来源（2026-10-26）：vocabradar/wordfreq（42 语，wordfreq 3.0.2 派生）→ vocabradar/VocabFreq
-//   （自建管线 FineWeb2-HQ+/UltraFineWeb-L3/Wikipedia，111 语，700 cB 桶）。
-// 集合口径：VocabFreq 数据树 data/small_<code>.msgpack.gz 全集 111 文件，扣除
-//   - `simple`：Simple English（HF 标 language_bcp47 变体，非独立语言）不入选。
-//   语言码与扩展口径一致（上游 v7 曾以 tl=Tagalog 短暂发布，2026-10-26 起已统一改回
-//   fil，与扩展存量键/WordEmbedding 近邻表对齐，无需映射）。
-//   合计 110 语。集合一致性脚本复核见本次变更（build 前人工跑一次即可）。
-// 排序：前 42 语为给定历史顺序（第二百二十八次，用户给定，勿重排）；其后 68 语按码序追加。
-// 注：UI语言仅10种，但目标/释义语言扩展到110种
-export const TRANSLATE_LANGS = [
-  'en', 'zh', 'hi', 'es', 'fr', 'ar', 'bn', 'pt', 'ru', 'ur',
-  'id', 'de', 'ja', 'tr', 'fil', 'vi', 'ta', 'ko', 'fa', 'it',
-  'ms', 'pl', 'uk', 'nl', 'ro', 'sh', 'el', 'hu', 'cs', 'sv',
-  'he', 'bg', 'da', 'fi', 'nb', 'sk', 'ca', 'lt', 'sl', 'mk',
-  'lv', 'is',
-  // VocabFreq 净新增 68 语（码序；词频/名称取自 vocabradar/VocabFreq v7）
-  'af', 'am', 'arz', 'as', 'ast', 'az', 'azb', 'ba', 'be', 'bew',
-  'bo', 'bs', 'ce', 'ceb', 'ckb', 'cy', 'dv', 'eo', 'et', 'eu',
-  'fy', 'ga', 'gl', 'gmh', 'gu', 'ha', 'hr', 'hy', 'ig', 'ka',
-  'kk', 'km', 'kn', 'ku', 'ky', 'la', 'lb', 'lo', 'mg', 'ml',
-  'mn', 'mr', 'mt', 'my', 'ne', 'new', 'nn', 'no', 'nrm', 'oc',
-  'or', 'pa', 'pnb', 'ps', 'sd', 'si', 'so', 'sq', 'sr', 'sw',
-  'te', 'tg', 'th', 'tt', 'ug', 'uz', 'war', 'yi'
-];
+// （2026-10-29：TRANSLATE_LANGS（110 语常量）已退役——目标/释义语言列表改由
+//   langListTier 档位决定：小档取 src/lib/langlists.js SMALL_LANGS，中/大档经
+//   SW WF_LANGS 从 VocabFreq README.md 运行时解析，见文件头"三档语言列表"）
 
 // === 各语言英文名称（第二百二十八次，用户："释义语言统一英文名称"） ===
 // 释义语言下拉用英文名统一呈现（学习语言/界面语言下拉仍用本地化名 LANG_NAMES）。
-// 覆盖 TRANSLATE_LANGS 全部 110 种，键集合与之一致。
-// 英文名取自 vocabradar/VocabFreq README 语言表（language 列）。
+// 2026-10-29：TRANSLATE_LANGS 退役后本表保留为名称兜底——语言列表来自档位
+// （langlists/WF_LANGS），未命中的语言显示码；英文名取自 VocabFreq README 语言表。
 export const LANG_NAMES_EN = {
   en: 'English', zh: 'Chinese', hi: 'Hindi', es: 'Spanish', fr: 'French',
   ar: 'Arabic', bn: 'Bengali', pt: 'Portuguese', ru: 'Russian', ur: 'Urdu',
@@ -93,7 +78,8 @@ export const LANG_NAMES_EN = {
 
 // === 各语言的本地化名称（用于下拉菜单显示） ===
 // 反思（2026-08-02）：用户在自己母语中看到的语言名称，便于识别
-// LANG_NAMES 覆盖全部110种语言（含UI_LANGS 的10种 + 其余目标/释义语言）
+// 2026-10-29：TRANSLATE_LANGS 退役后本表保留为名称兜底（档位语言列表未命中
+// 的语言，下拉显示码或 README 自称名）。
 // 自称名取自 vocabradar/VocabFreq README 语言表（native name 列）。
 export const LANG_NAMES = {
   // === UI 前10种语言 ===
@@ -245,7 +231,8 @@ const DICT = {
     'th.insertFail': 'Insert failed',
     // 第一百七十一次：视频侧栏 copy 右侧的导出按钮（按本文件惯例 emoji 写在词条值里）
     'btn.export': '💾 Export',
-    'btn.ocr': '📷 OCR Frame',
+    'btn.ocr': '📷 OCR',
+    'btn.ocrTitle': 'OCR current frame',
     // 第二百三十九次：OCR 链路用户可见提示（vs/ocr.js）——原中文硬编码改 i18n（用户："英文哪来的中文提示？"）；
     //   offscreen 技术性错误消息固定英文，不进本表
     'ocr.failPrefix': 'OCR failed: ',
@@ -362,7 +349,7 @@ const DICT = {
     'toast.danmakuFail': 'Danmaku input not found (hover the video to show it)',
     'toast.commentFilled': 'Filled into comment box',
     'toast.commentFail': 'Main comment box not found (scroll to comments and retry)',
-    'toast.commentTrimmed': 'Comment too long, randomly picked {picked}/{total} words',
+    'toast.commentTrimmed': 'Picked {picked}/{total} words by byte-length weight',
     'toast.learnNoCopy': 'Learn panel has nothing to copy',
     'toast.noVideo': 'Video element not found, cannot jump',
     'toast.asrUnavail': 'Real-time ASR unavailable',
@@ -604,7 +591,8 @@ const DICT = {
     'lang.ui': 'UI Language',
     'title': 'VocabRadar',
     'lang.en-zh': 'English → 中文',
-    'asr.realtime': '🎤',
+    // 2026-10-27 用户"除了点赞，asr ocr都带上字"：底栏 ASR/OCR 带短标签（title 给完整说明）
+    'asr.realtime': '🎤 ASR',
     'asr.realtimeTitle': 'ASR (Live)',
     'ws.title': 'VocabRadar',
     'ws.uploadAvTitle': '上传视频/音频文件',
@@ -668,7 +656,8 @@ const DICT = {
     'th.insertFail': '插入失败',
     // 第一百七十一次：视频侧栏 copy 右侧的导出按钮
     'btn.export': '💾 导出',
-    'btn.ocr': '📷 识别当前帧',
+    'btn.ocr': '📷 OCR',
+    'btn.ocrTitle': '识别当前帧',
     // 第二百三十九次：OCR 链路用户可见提示（vs/ocr.js），与 en 段同键
     'ocr.failPrefix': 'OCR 失败: ',
     'ocr.extUpdated': '扩展已更新，请刷新页面（F5）后再使用 OCR',
@@ -762,7 +751,7 @@ const DICT = {
     // 20261018 P5 ASR 前云端探测：付费版确认块的跳过出口
     'subsAsrSkip': '跳过，直接识别',
     'asr.track': 'ASR 字幕',
-    'asr.realtime': '🎤',
+    'asr.realtime': '🎤 ASR',
     'asr.realtimeTitle': '实时语音识别',
     'tool.track': '轨道',
     'tool.none': '空',
@@ -785,7 +774,7 @@ const DICT = {
     'toast.danmakuFail': '未找到弹幕输入框（请悬停视频显示弹幕框）',
     'toast.commentFilled': '已填入评论框',
     'toast.commentFail': '未找到主评论框（请滚动到评论区顶部后重试）',
-    'toast.commentTrimmed': '评论超长，已随机选取 {picked}/{total} 词',
+    'toast.commentTrimmed': '已按字节长权重选取 {picked}/{total} 词填入评论',
     'toast.learnNoCopy': '学习面板无需复制',
     'toast.asrUnavail': '实时识别不可用',
     'toast.asrStarted': '实时识别已开始（正在加载模型…）',

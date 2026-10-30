@@ -9,6 +9,11 @@ import { _ts, log } from './log.js';
 export const DEFAULT_SETTINGS = {
   learnLanguage: 'en',
   meaningLanguage: 'zh',
+  // 语言列表档位（2026-10-29 三档数据集，用户裁定默认 small）：同时决定目标/释义
+  //   语言下拉列表内容与词频文件档位（data_<tier>/<tier>_<码>.msgpack.gz）。
+  //   "只记住小档，其他靠加载"——扩展仅内置小档 43 语（src/lib/langlists.js），
+  //   middle/large 运行时经 SW WF_LANGS 拉取。
+  langListTier: 'small',
   // 用户裁定"调整词频就能凸显，不应更改默认值"。默认 5000，popup.js DEFAULTS /
   //   config.json 已同步。
   rankThreshold: 5000,

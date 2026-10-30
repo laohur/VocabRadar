@@ -25,11 +25,16 @@ import { cleanDictEntry } from '../dict-clean.js';
 import { withTimeout, log, _ts, transState, _setLastChannel, getLastTranslateChannel } from './shared.js';
 import { getTranslator, targetScriptOk } from './builtin-translator.js';
 import { sendMessage } from './online-channels.js';
+// 第570次：句翻译持久缓存（s_sent，30 天过期；非单词翻译专用，单词仍走词典 d_trans）
+import { sentGetCached, sentPutCached } from '../sent-trans-cache.js';
 // 2026-09-29（用户："目前的翻译提示词模板效果差"）：LLM 翻译渠道提示词改为三级优先组装
 //   （config.json 出厂值 ＞ storage ＞ 代码常量），{lang} 用语言名而非语言代码（旧版
 //   SW 硬编码把 'zh' 直接塞进 "Translate ... into zh"，模型对语言代码的响应劣于语言名）。
 import { LLM_TRANSLATE_PROMPT } from '../llm.js';
 import { LANG_NAMES } from '../i18n.js';
+// 第573次：失控输出检测（退化重复）——内置渠道采纳点与缓存读取点设防
+//   （SW 在线/LLM 渠道在 SW 侧已过闸，content 侧此前零设防）
+import { isRunawayText } from '../runaway.js';
 
 // config.json 出厂值读取（照 chat.js readChatCfg 惯例：模块级缓存只 fetch 一次，失败缓存空对象）
 let _transCfgPromise = null;
@@ -262,7 +267,9 @@ async function _translateInternal(word) {
 
   // 1. 本地缓存（统一词典 word-db translation 字段）命中
   const cached = await getWordCached(transState.learnLang, transState.meaningLang, word);
-  if (cached !== null) {
+  // 第573次：缓存命中仍过失控检测——检测上线前写入的历史脏缓存读侧判废，
+  //   按未命中走渠道链，成功后 setWordCached 覆写自愈
+  if (cached !== null && !isRunawayText(cached, word)) {
     _setLastChannel('本地缓存');
     return cleanDictEntry(cached);
   }
@@ -301,6 +308,12 @@ async function _translateInternal(word) {
           stepBuiltin = '译文不含目标语言(' + transState.meaningLang + ')文字';
           builtinFb.text = trimmed;   // 第461次：文字系统不符结果兜底候选（缺口时回收，不写缓存）
           log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] "${word}"->"${trimmed}" 不含目标语言(${transState.meaningLang})文字，切换在线渠道`);
+        } else if (isRunawayText(trimmed, word)) {
+          // 第573次：内置渠道失控输出（退化复读，Chrome 本地小模型恰是高发源）
+          //   判废——不采纳也不进 builtinFb 兜底候选（兜底只回收"没翻译好"
+          //   的结果，失控串宁可空也不上屏）
+          stepBuiltin = '输出失控(退化重复)';
+          log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] "${word}"->"${trimmed.slice(0, 40)}" 输出失控，切换在线渠道`);
         } else {
           result = cleanDictEntry(trimmed);
           stepBuiltin = '成功';
@@ -404,7 +417,8 @@ async function _translateInternal(word) {
       //   （回退过程/缓存命中/成功，状态已由 stepLemma 记录），控制台不再刷屏
       // 查 lemma 的缓存
       const lemmaCached = await getWordCached(transState.learnLang, transState.meaningLang, lemma);
-      if (lemmaCached !== null) {
+      // 第573次：lemma 缓存命中同主缓存口径过失控检测
+      if (lemmaCached !== null && !isRunawayText(lemmaCached, lemma)) {
         // lemma 缓存命中，写入原词缓存并返回
         const lemmaClean = cleanDictEntry(lemmaCached);
         await setWordCached(transState.learnLang, transState.meaningLang, word, lemmaClean);
@@ -450,7 +464,8 @@ async function _translateInternal(word) {
           if (t2 && t2.trim()) cand = t2.trim();
         }
       }
-      if (cand) {
+      if (cand && !isRunawayText(cand, word)) {
+        // 第573次：兜底候选（含缺口兜底重调内置）也过失控检测——失控串宁可空也不上屏
         result = cleanDictEntry(cand);
         _setLastChannel('浏览器内置(兜底)');
         log(`[VocabRadar][translator][${_ts()}] 缺口兜底：采纳内置译文 "${word}"->"${result}"`);
@@ -497,6 +512,9 @@ async function translateWithLemma(word, fb) {
         } else if (transState.learnLang !== transState.meaningLang && !targetScriptOk(trimmed, transState.meaningLang)) {
           if (fb && !fb.text) fb.text = trimmed;   // 第461次：缺口兜底候选
           log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] lemma "${word}"->"${trimmed}" 不含目标文字`);
+        } else if (isRunawayText(trimmed, word)) {
+          // 第573次：lemma 内置渠道失控输出判废（不进 fb 兜底候选，同主渠道口径）
+          log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] lemma "${word}"->"${trimmed.slice(0, 40)}" 输出失控`);
         } else {
           result = cleanDictEntry(trimmed);
           _setLastChannel('浏览器内置翻译');
@@ -535,3 +553,78 @@ export { getLastTranslateChannel, getMeaningLang } from './shared.js';
 // 2026-09-09 第二百四十二次：primeTranslator 手势入口 prime（th/panel.js 查词/OCR 面板用）
 // 2026-09-27：targetScriptOk 缓存读侧文字系统校验（annotator.js 经门面取用）
 export { getAvailability, primeTranslator, targetScriptOk } from './builtin-translator.js';
+
+// === 句翻译（非单词口径，第570次用户裁定"非单词翻译也应当缓存，30天过期"） ===
+// 与 translate() 的三点差异（bilingual-trans.js 绕行同理）：
+//   ① 不读写词典——词典按 word|lang 主键，整句必污染缓存（th/query-card.js 曾借道
+//     translate() 致"多词仅翻译"注释与实现不符，句子译文永久驻词典）；
+//   ② 缓存走句缓存 s_sent（键 `src|tgt|原文`，单条 30 天过期）而非词典；
+//   ③ 无原形回退（句子无词形还原），保留原文大小写（不 lowercase——proper noun
+//     大小写送渠道影响译文质量）。
+// 渠道链：句缓存 → 浏览器内置（本地推理，同形回显/文字系统不符判废）→ SW 在线
+//   全渠道（TRANSLATE_TEXT，同形共识/文字系统校验同单词口径）。不含 LLM 渠道
+//   （提示词按单词模板组装，句子口径不适配；字幕整句 bilingual-trans 同样不用）。
+// 消费方：th/query-card.js 词典外多词选区；字幕整句不经此（bilingual-trans 自有
+//   并发闸直发，仅共用 sent-trans-cache 缓存层）。
+const _sentPending = new Map(); // 原文（保留大小写） -> Promise<string|null>，同句在翻去重
+
+export async function translateSentence(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  const src = transState.learnLang, tgt = transState.meaningLang;
+  // 1. 句缓存（30 天过期判废在 SW；第573次：命中仍过失控检测，历史脏缓存读侧自愈）
+  try {
+    const hit = await sentGetCached(src, tgt, raw);
+    if (hit && !isRunawayText(hit, raw)) { _setLastChannel('句缓存'); return hit; }
+  } catch (_) { /* 缓存层异常不阻断 */ }
+  // 2. 在翻去重（同句并发只跑一次渠道链）
+  if (_sentPending.has(raw)) return _sentPending.get(raw);
+  const p = _translateSentenceInternal(raw, src, tgt).finally(() => _sentPending.delete(raw));
+  _sentPending.set(raw, p);
+  return p;
+}
+
+async function _translateSentenceInternal(raw, src, tgt) {
+  let result = null;
+  // 渠道 1：浏览器内置 Translator API（本地、免配额；句子同样适用）
+  try {
+    const translator = await getTranslator();
+    if (translator) {
+      const translated = await withTimeout(translator.translate(raw), 10000, 'Translator.translate(sentence)');
+      const trimmed = String(translated || '').trim();
+      // 第573次：句翻译内置渠道失控输出同口径判废（换 SW 在线渠道）
+      if (trimmed && trimmed.toLowerCase() !== raw.toLowerCase()
+          && !isRunawayText(trimmed, raw) && targetScriptOk(trimmed, tgt)) {
+        result = trimmed;
+        _setLastChannel('浏览器内置翻译');
+      }
+    }
+  } catch (e) {
+    console.warn(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] 句翻译失败:`, e);
+  }
+  // 渠道 2：SW 在线全渠道（同形共识/文字系统校验/熔断同单词口径）
+  if (!result) {
+    try {
+      const resp = await sendMessage({
+        type: 'TRANSLATE_TEXT',
+        word: raw,
+        source: src,
+        target: tgt,
+        channels: curTransChannels()
+      });
+      if (resp && resp.ok && resp.text) {
+        result = String(resp.text).trim();
+        _setLastChannel('在线:' + resp.channel);
+      }
+    } catch (e) {
+      console.warn(`[VocabRadar][translator][${_ts()}] 渠道[在线翻译] 句翻译 "${raw.slice(0, 40)}" 异常:`, e);
+    }
+  }
+  // 3. 成功写句缓存（30 天过期）；失败不缓存（本会话由 _sentPending 去重防重试风暴）
+  if (result) {
+    sentPutCached(src, tgt, raw, result);
+  } else {
+    console.warn(`[VocabRadar][translator][${_ts()}] 句翻译失败(全渠道) "${raw.slice(0, 40)}"`);
+  }
+  return result;
+}

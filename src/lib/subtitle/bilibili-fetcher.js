@@ -112,73 +112,30 @@ async function fetchBilibiliSubtitle(url) {
 }
 
 /**
- * 选字幕轨道（第518次对齐 YouTube 421 裁定链序）：
- *   用户手选轨道最高优（tracks.js 手选恢复，不在本链内）> 默认链：
- *   原始语言 → 目标(learn) → 界面(ui) → 释义(meaning) → 历史回落(ai-en/en/ai-zh/zh) → 首条。
- *   原始语言 = 首条 ai- 轨的语言（B站 ai- 轨由视频音频生成，其语言即视频原生语言，
- *   与 YouTube "首条 ASR 轨" 同理；无 ai- 轨则无原始信号，跳过该层）。
- *   每层先机器轨 ai-<lang> 再人工轨 <lang>（前缀匹配）。历史回落保留：
- *   无英文回退中文字幕（比无字幕好，用户可在下拉手切）。
+ * 选字幕轨道（20261029 用户裁定：用户设定的语言对最高优先，没有"原始语言"一说
+ *   ——B 站本无原始语言概念，不是用户选定的语言就不应该注释）：
+ *   用户手选轨道最高优（tracks.js 手选恢复，不在本链内）> 默认链仅 learn 层：
+ *   先机器轨 ai-<learn> 再人工轨 <lang>（前缀匹配）。
+ *   无 learn 轨命中 → 返回 null（默认字幕不启用，轨道列表留给下拉手选）。
  * @param {Array} list
- * @param {string} [ui='en'] 界面语言主码（如 en/zh）
- * @param {string} [learn=''] 学习语言（第2层）
- * @param {string} [meaning=''] 释义语言（第4层）
+ * @param {string} [learn=''] 学习语言
+ * @returns {object|null} 命中轨道；无命中 null
  */
-function pickSubtitleTrack(list, ui = 'en', learn = '', meaning = '') {
+function pickSubtitleTrack(list, learn = '') {
   if (!list || list.length === 0) return null;
-  const pickLayer = (lang) => {
-    if (!lang) return null;
-    const ai = list.find((s) => s.lan === `ai-${lang}`) || list.find((s) => s.lan.startsWith(`ai-${lang}`));
-    if (ai) return ai;
-    return list.find((s) => !s.lan.startsWith('ai-') && s.lan.startsWith(lang)) || null;
-  };
-  // 原始语言层：首条 ai- 轨的语言
-  const orig = (list.find((s) => s.ai || s.lan.startsWith('ai-')) || {}).lan || '';
-  const origLang = orig.startsWith('ai-') ? orig.slice(3) : orig;
-  let track = pickLayer(origLang);
-  if (track) {
-    console.log(`[VocabRadar][bilibili] 命中轨道(原始): ${track.lan} (${track.lan_doc})`);
-    return track;
+  if (!learn) return null;
+  const ai = list.find((s) => s.lan === `ai-${learn}`) || list.find((s) => s.lan.startsWith(`ai-${learn}`));
+  if (ai) {
+    console.log(`[VocabRadar][bilibili] 命中轨道(学习): ${ai.lan} (${ai.lan_doc})`);
+    return ai;
   }
-  track = pickLayer(learn);
-  if (track) {
-    console.log(`[VocabRadar][bilibili] 命中轨道(目标): ${track.lan} (${track.lan_doc})`);
-    return track;
+  const manual = list.find((s) => !s.lan.startsWith('ai-') && s.lan.startsWith(learn)) || null;
+  if (manual) {
+    console.log(`[VocabRadar][bilibili] 命中轨道(学习): ${manual.lan} (${manual.lan_doc})`);
+    return manual;
   }
-  track = pickLayer(ui);
-  if (track) {
-    console.log(`[VocabRadar][bilibili] 命中轨道(界面): ${track.lan} (${track.lan_doc})`);
-    return track;
-  }
-  track = pickLayer(meaning);
-  if (track) {
-    console.log(`[VocabRadar][bilibili] 命中轨道(释义): ${track.lan} (${track.lan_doc})`);
-    return track;
-  }
-  const aiEn = list.find((s) => s.lan === 'ai-en');
-  if (aiEn) {
-    console.log(`[VocabRadar][bilibili] 命中轨道: ai-en (${aiEn.lan_doc})`);
-    return aiEn;
-  }
-  const en = list.find((s) => s.lan.startsWith('en'));
-  if (en) {
-    console.log(`[VocabRadar][bilibili] 命中轨道: ${en.lan} (${en.lan_doc})`);
-    return en;
-  }
-  // 中文回退：无英文时选中文字幕（比无字幕好）
-  const aiZh = list.find((s) => s.lan === 'ai-zh');
-  if (aiZh) {
-    console.log(`[VocabRadar][bilibili] 命中轨道（中文回退）: ai-zh (${aiZh.lan_doc})`);
-    return aiZh;
-  }
-  const zh = list.find((s) => s.lan.startsWith('zh'));
-  if (zh) {
-    console.log(`[VocabRadar][bilibili] 命中轨道（中文回退）: ${zh.lan} (${zh.lan_doc})`);
-    return zh;
-  }
-  // 最终回退：取第一条（有字幕总比无字幕好）
-  console.log(`[VocabRadar][bilibili] 命中轨道（最终回退）: ${list[0].lan} (${list[0].lan_doc})`);
-  return list[0];
+  console.log(`[VocabRadar][bilibili] 无学习语言(${learn})轨道 → 默认字幕不启用（可下拉手选）`);
+  return null;
 }
 
 // === 页面主世界捕获桥（20261018 用户批"要"：B站字幕捕获重试，对齐 YouTube
@@ -266,20 +223,21 @@ async function rescueCapturedTracks(ids) {
 }
 
 /**
- * 获取 B站字幕（第518次：默认选轨对齐 421 裁定链 原始→目标→界面→释义，见 pickSubtitleTrack）。
+ * 获取 B站字幕（20261029 裁定：默认选轨仅 learn 层——用户设定的语言对最高优先，
+ *   不是用户选定的语言不注释，见 pickSubtitleTrack）。
  * 返回 {tracks, subtitles, pickedIndex} 格式（与 YouTube 一致）：tracks 含
  *   languageCode(lan) + name(lan_doc) + subtitle_url，setTracks 据此填充下拉框
  *   显示字幕轨道名（如"中文（自动生成）"）——只返回字幕数组会使轨道下拉框
  *   只有 ASR 一项。
+ * 无 learn 轨命中：返回 {tracks, subtitles: null, pickedIndex: -1}——默认字幕
+ *   不启用（controller 走"无字幕"提示），轨道列表仍留给下拉手选。
  * 空列表救援（20261018）：未点开 CC 时 wbi/v2 常返回空——回查页面主世界捕获
  *   （播放器自己的 wbi/v2 响应 + 字幕 JSON），有则并入列表照常走选轨链。
- * @param {string} [uiLanguage='en'] 界面语言（默认链第3层；缺省回落 en）
- * @param {string} [learnLanguage=''] 学习语言（默认链第2层）
- * @param {string} [meaningLanguage=''] 释义语言（默认链第4层）
- * @returns {Promise<{tracks:Array, subtitles:Array, pickedIndex:number}|null>}
+ * @param {string} [learnLanguage=''] 学习语言（唯一定轨依据）
+ * @returns {Promise<{tracks:Array, subtitles:Array|null, pickedIndex:number}|null>}
  */
-export async function getBilibiliSubtitles(uiLanguage = 'en', learnLanguage = '', meaningLanguage = '') {
-  console.log('[VocabRadar][bilibili] 开始获取字幕, uiLanguage=' + uiLanguage + ' learnLanguage=' + learnLanguage + ' meaningLanguage=' + meaningLanguage);
+export async function getBilibiliSubtitles(learnLanguage = '') {
+  console.log('[VocabRadar][bilibili] 开始获取字幕, learnLanguage=' + learnLanguage);
   const ids = await getBilibiliIds();
   if (!ids) {
     console.warn('[VocabRadar][bilibili] 未取到 aid/cid');
@@ -304,14 +262,6 @@ export async function getBilibiliSubtitles(uiLanguage = 'en', learnLanguage = ''
   // 打印所有轨道便于排查
   console.log('[VocabRadar][bilibili] 所有字幕轨道:', list.map((s) => `${s.lan}=${s.lan_doc}${s.ai ? '(AI)' : ''}`).join(', '));
 
-  const track = pickSubtitleTrack(list, uiLanguage, learnLanguage, meaningLanguage);
-  if (!track) return null;
-
-  // 捕获轨 cues 已在手（页面侧连响应一起捕获），免二次下载（auth_key 时效内重取也可，
-  // 直用更稳）；API 轨照旧按 URL 下载
-  const subs = (track.cues && track.cues.length) ? track.cues : await fetchBilibiliSubtitle(track.subtitle_url);
-  console.log(`[VocabRadar][bilibili] 字幕条数: ${subs ? subs.length : 0}`);
-
   // 构造 tracks 信息（与 YouTube 格式一致），供 sidebar 下拉框显示
   const tracks = list.map((s) => ({
     languageCode: s.lan,
@@ -319,6 +269,18 @@ export async function getBilibiliSubtitles(uiLanguage = 'en', learnLanguage = ''
     subtitle_url: s.subtitle_url,
     ai: !!s.ai
   }));
+
+  const track = pickSubtitleTrack(list, learnLanguage);
+  if (!track) {
+    // 20261029 裁定：无学习语言轨道 → 默认不启用（"无字幕"提示 + 下拉手选）
+    return { tracks, subtitles: null, pickedIndex: -1 };
+  }
+
+  // 捕获轨 cues 已在手（页面侧连响应一起捕获），免二次下载（auth_key 时效内重取也可，
+  // 直用更稳）；API 轨照旧按 URL 下载
+  const subs = (track.cues && track.cues.length) ? track.cues : await fetchBilibiliSubtitle(track.subtitle_url);
+  console.log(`[VocabRadar][bilibili] 字幕条数: ${subs ? subs.length : 0}`);
+
   const pickedIndex = list.indexOf(track);
   return { tracks, subtitles: subs || [], pickedIndex: pickedIndex >= 0 ? pickedIndex : 0 };
 }
@@ -341,7 +303,7 @@ export async function fetchBilibiliTrack(track) {
  * credentials:'omit' 直下 JSON（同 fetchBilibiliSubtitle 口径）。
  * B站 AI/人工两轨同源同一音轨，时间轴天然近似对齐（错轴交给对齐层配对）。
  * 无第二语言轨 → null（调用方回退实时翻译）。
- * 注意参数序与 getBilibiliSubtitles（ui, learn, meaning）不同——本函数无界面语言层。
+ * 注意：本函数是双语副行数据源（合法用途，用 meaning 定第二轨），不是注释选轨。
  * @param {{learn?:string, meaning?:string}} [opts] learn=学习语言、meaning=释义语言
  * @returns {Promise<Array<{start,end,text}>|null>}
  */

@@ -26,7 +26,7 @@ export function buildSidebar() {
     ${buildTopbarHTML({ form: 'video' })}
     <!-- 语言设置浮层：点击🌐按钮展开，含三种语言下拉菜单 -->
     <!-- 参照 BeaverWord/web AppTopBar.vue 三种语言设计 -->
-    <!-- 界面语言(UI_LANGS 10种) + 目标语言(TRANSLATE_LANGS 110种) + 释义语言(110种) -->
+    <!-- 界面语言(UI_LANGS 10种) + 目标语言(langListTier 档位列表) + 释义语言(同上，2026-10-29 三档数据集) -->
     <div class="beaver-lang-panel" id="beaver-lang-panel">
       <div class="beaver-lang-row">
         <label class="beaver-lang-label" data-i18n="popup.learnLang">Target Language</label>
@@ -89,11 +89,13 @@ export function buildSidebar() {
     </div>
     <div class="beaver-footer">
       <!-- 双排各四（20261018 用户定稿）：第一排 轨道/ASR/点赞/学习，第二排 复制/OCR/对话/评论。
-           复制自第一排挪入第二排首位；OCR 只剩图标（此前 data-i18n 覆写回"📷 OCR Frame"
-           文本致换行回归）；👍👎（P5 评价入口）占复制原位，点开在两排间展开评价行 -->
+           复制自第一排挪入第二排首位；👍👎（P5 评价入口）占复制原位，点开在两排间展开评价行。
+           2026-10-27 用户"除了点赞，asr ocr都带上字"：底栏唯一纯图标按钮=点赞(👍👎)，
+           ASR/OCR 均带文字标签（i18n 键 asr.realtime / btn.ocr，文案只留短词避免换行）；
+           title 走 data-i18n-title 给出完整说明。 -->
       <div class="beaver-footer-row" id="beaver-track-row">
         <select id="beaver-track-select" class="beaver-track-select" title="Track"></select>
-        <button class="beaver-asr-toggle-btn" id="beaver-asr-toggle" data-i18n="asr.realtime">🎤 ASR(Live)</button>
+        <button class="beaver-asr-toggle-btn" id="beaver-asr-toggle" data-i18n="asr.realtime" data-i18n-title="asr.realtimeTitle" title="ASR (Live)">🎤 ASR</button>
         <button class="beaver-icon-btn" id="beaver-vote" data-i18n-title="btn.vote" title="Rate this subtitle">👍👎</button>
         <!-- export 改 learn（🎯 用户裁定图标）——导入视频草稿（字幕正文+生词）
              到扩展缓存并跳转网站「我的卷轴」，参照文本侧栏底部 learn 按钮同语义；
@@ -106,9 +108,9 @@ export function buildSidebar() {
         <span class="beaver-vote-stars" id="beaver-vote-stars"></span>
         <button type="button" class="beaver-vote-thumb" id="beaver-vote-up" title="+1">👍</button>
       </div>
-      <div class="beaver-footer-row">
+      <div class="beaver-footer-row beaver-footer-text-row">
         <button id="beaver-copy" data-i18n="btn.copy">📋 Copy</button>
-        <button class="beaver-icon-btn" id="beaver-ocr" data-i18n-title="btn.ocrTitle" title="OCR current frame">📷</button>
+        <button id="beaver-ocr" data-i18n="btn.ocr" data-i18n-title="btn.ocrTitle" title="OCR current frame">📷 OCR</button>
         <!-- 评论按钮左侧新增对话按钮 -->
         <button id="beaver-chat" data-i18n="btn.chat">💬 Chat</button>
         <button id="beaver-comment" data-i18n="btn.comment">📝 Comment</button>

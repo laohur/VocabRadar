@@ -3,10 +3,11 @@
 // 职责：译文分类判定（classifyTranslation/isUntranslated/targetScriptOk）、
 //   9 渠道表驱动串行编排 + 同形词跨渠道共识 + 渠道状态登记/熔断冷却（handleTranslateText，
 //   供页面 TRANSLATE_TEXT）、网站桥接快路径（handleBridgeTranslation，供 PARSE_MATERIAL
-//   kind:'translation'，2.2s 预算）。渠道实现见 translate-channels.js。
+//   kind:'translation'，2.2s 预算）、句翻译持久缓存管理（handleSentTransGet/put，
+//   供 SENT_TRANS_GET/PUT，s_sent 单条 30 天过期）。渠道实现见 translate-channels.js。
 // =============================================================================
 import { cleanDictEntry } from '../../lib/dict-clean.js';
-import { getWord, updateFields } from '../../lib/word-db.js';
+import { getWord, updateFields, idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweep } from '../../lib/word-db.js';
 import { isRunawayText } from '../../lib/runaway.js';
 import { _ts, log } from './log.js';
 import {
@@ -261,12 +262,15 @@ export async function handleBridgeTranslation(payload) {
   //   原形回退：屈折词借原形缓存）
   try {
     const rec = await getWord(src, word);
-    if (rec && rec.translation && rec.translationLang === tgt && targetScriptOk(rec.translation, tgt)) {
+    // 第573次：缓存命中同口径过失控检测（退化复读串不直供网站）
+    if (rec && rec.translation && rec.translationLang === tgt && targetScriptOk(rec.translation, tgt)
+        && !isRunawayText(rec.translation, word)) {
       return { ok: true, text: cleanDictEntry(rec.translation), channel: '缓存' };
     }
     if (rec && rec.lemma && rec.lemma !== word.toLowerCase()) {
       const lem = await getWord(src, rec.lemma);
-      if (lem && lem.translation && lem.translationLang === tgt && targetScriptOk(lem.translation, tgt)) {
+      if (lem && lem.translation && lem.translationLang === tgt && targetScriptOk(lem.translation, tgt)
+          && !isRunawayText(lem.translation, rec.lemma)) {
         const t = cleanDictEntry(lem.translation);
         await updateFields(src, word, { translation: t, translationLang: tgt }); // 回写原词，下次直接命中
         return { ok: true, text: t, channel: '缓存(原形:' + rec.lemma + ')' };
@@ -319,4 +323,61 @@ async function _bridgeTryChannel(channel, p, word, src, tgt) {
     console.warn('[VocabRadar][sw][' + _ts() + '] 桥接渠道[' + channel + '] 失败:', String(e.message || e));
   }
   return null;
+}
+
+// === 句翻译持久缓存（非单词翻译 30 天过期，第570次用户裁定） ===
+// 说人话：非单词翻译（字幕整句 bilingual-trans / 右键多词选区 translateSentence）
+//   的译文落 beaver-dict 新 store s_sent（键 `src|tgt|原文`，值 {v, ts}），单条
+//   30 天过期——读侧判废（过期视为未命中并顺手删行），SW 会话内首个句缓存消息
+//   触发一次全表过期清扫。单词翻译不走本缓存（词典 d_trans 权威 + 翻译包对账，
+//   见 translator/index.js getWordCached），失败译文（null）也不落缓存（只进
+//   调用方会话 Map，防把渠道抖动钉死 30 天）。
+const SENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+let _sentSwept = false;   // SW 会话内清扫只跑一次（SW 常被唤醒重启，标志随会话重置即够密）
+function _sentSweepOnce() {
+  if (_sentSwept) return;
+  _sentSwept = true;
+  idbSentSweep(Date.now() - SENT_TTL_MS)
+    .then((n) => { if (n > 0) console.log('[VocabRadar][sw][' + _ts() + '] 句翻译缓存清扫: 删除过期 ' + n + ' 条'); })
+    .catch((e) => console.warn('[VocabRadar][sw][' + _ts() + '] 句翻译缓存清扫失败:', String(e.message || e)));
+}
+
+/** 句缓存批量读（SENT_TRANS_GET）：texts → hits 映射（仅未过期命中），过期行惰性删除 */
+export async function handleSentTransGet(src, tgt, texts) {
+  _sentSweepOnce();
+  const list = (Array.isArray(texts) ? texts : []).map((t) => String(t || '')).filter(Boolean);
+  if (!list.length || !src || !tgt) return { ok: true, hits: {} };
+  let rows;
+  try {
+    rows = await idbSentGetMany(list.map((t) => src + '|' + tgt + '|' + t));
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+  const now = Date.now();
+  const hits = {};
+  const dead = [];
+  list.forEach((t, i) => {
+    const rec = rows[i];
+    if (!rec || typeof rec.v !== 'string' || !rec.v) return;
+    if (!(rec.ts > now - SENT_TTL_MS)) { dead.push(rec.k); return; } // 过期=未命中
+    hits[t] = rec.v;
+  });
+  if (dead.length) {
+    try { await idbSentDelMany(dead); } catch (_) { /* 惰性删除失败不影响本次应答，清扫兜底 */ }
+  }
+  return { ok: true, hits };
+}
+
+/** 句缓存批量写（SENT_TRANS_PUT）：仅收成功译文；ts=写入时刻 */
+export async function handleSentTransPut(src, tgt, entries) {
+  const recs = (Array.isArray(entries) ? entries : [])
+    .filter((e) => e && typeof e.text === 'string' && e.text && typeof e.v === 'string' && e.v)
+    .map((e) => ({ k: src + '|' + tgt + '|' + e.text, src, tgt, v: e.v, ts: Date.now() }));
+  if (!recs.length) return { ok: true, put: 0 };
+  try {
+    await idbSentPutMany(recs);
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+  return { ok: true, put: recs.length };
 }

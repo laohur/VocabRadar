@@ -1,7 +1,7 @@
 // =============================================================================
 // vs/dom-utils.js —— 通用工具函数子模块（纯函数为主）
 // -----------------------------------------------------------------------------
-// 职责：视频缓存 key 生成、剪贴板复制、按钮闪烁、时间格式化、随机短义项选取、
+// 职责：视频缓存 key 生成、剪贴板复制、按钮闪烁、时间格式化、字幕段文本归一、
 //       HTML/正则/CSS 选择器转义。
 // 关系：依赖 ./logger.js（copyToClipboard 内 log）。被门面与
 //       ./comment-fill.js、./playback-gate.js、./asr-stage.js、./ocr.js 引用。
@@ -126,4 +126,11 @@ export function cssEscape(s) {
   if (typeof s !== 'string') return '';
   // 属性选择器 [data-word="..."] 内只需转义双引号和反斜杠
   return s.replace(/["\\]/g, '\\$&');
+}
+
+// === 字幕段文本归一（第573次：ASR 跨段连续重复合并判定用） ===
+// 去空白/标点、小写——"Okay."=="okay"；JS 的 \W 是 ASCII 口径会误删中日韩
+// 字符，须用 Unicode 属性类 \p{L}\p{N}（与后端 asr_tc._norm_seg_text 同口径）
+export function normSubText(text) {
+  return String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }

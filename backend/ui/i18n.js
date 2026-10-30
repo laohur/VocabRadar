@@ -168,51 +168,30 @@ const ZH = {
   'Result cache': '结果缓存',
   'Deduplicate by video_id or audio content hash': '按 video_id 或音频内容哈希去重',
   'Models': '模型',
-  'Click a card to expand its details; use "Set as default" to switch the engine.':
-    '点击卡片展开详情；用「设为默认」切换引擎。',
-  'Default engine, falls back to CPU without GPU': '默认引擎，无 GPU 回落 CPU',
-  'Haujet GGUF, GPU only (DML+Vulkan)': 'Haujet GGUF，仅 GPU（DML+Vulkan）',
-  'GPU, with speaker diarization; gguf auto-downloads on first use': 'GPU，支持说话人分离；gguf 首用自动下载',
-  'whisper tier': 'whisper 档位',
-  'Qwen3-ASR tier': 'Qwen3-ASR 档位',
-  'Cached': '已缓存',
-  'Downloading…': '下载中…',
-  'Model cached. Ready for transcription.': '模型已缓存，转写即用。',
-  '0.6B = default tier (~1.35GB); 1.7B = quality tier (~2.15GB). First use downloads the tool (~103MB) and model from GitHub releases; GPU (DML+Vulkan) required — falls back to faster-whisper on CPU-only machines.':
-    '0.6B = 默认档（约 1.35GB）；1.7B = 质量档（约 2.15GB）。首次使用自动从 GitHub Releases 下载工具（约 103MB）与模型包；需 GPU（DML+Vulkan）——纯 CPU 机器不可用，请回落 faster-whisper。',
-  'MOSS quant': 'MOSS 量化',
-  // B3+B1（2026-10-23）：moss 硬件探测透出词条
+  // ---- ASR 页 · transcribe.cpp 卡片（2026-10-29 统一，引擎/档位清单退役） ----
+  'Click a card to expand its details; use "Set as default" to switch the model.':
+    '点击卡片展开详情；用「设为默认」切换模型。',
   'Compute devices: {list}': '计算设备：{list}',
   'GPU available': '有可用 GPU',
-  'Warning: no usable GPU device detected (CPU only). MOSS on CPU is extremely slow — speaker diarization is only available with MOSS, but faster-whisper is much faster on CPU.': '警告：未探测到可用 GPU 设备（仅 CPU）。CPU 跑 MOSS 极慢——说话人分离只有 MOSS 支持，但 faster-whisper 在 CPU 上快得多。',
-  'Use faster-whisper as default': '改用 faster-whisper 作为默认引擎',
-  'transcribe-cpp not installed — MOSS unavailable until backend setup completes.': 'transcribe-cpp 未安装——后端环境装好前 MOSS 不可用。',
-  'q4_K_M = default, fastest tier; q8_0 = higher quality, larger file.':
-    'q4_K_M = 默认，最快档；q8_0 = 质量更高，文件更大。',
-  'MOSS model path (optional)': 'MOSS 模型路径（可选）',
+  'VAD model path (optional)': 'VAD 模型路径（可选）',
   'Leave empty for models/ inside the backend directory; the gguf auto-downloads on first use (HuggingFace, hf-mirror fallback). Or fill in a local file path.':
     '留空则用 backend/models/ 目录；gguf 首用自动下载（HF 官方，hf-mirror 兜底）。也可填写本地文件路径。',
-  'GPU CUDA, fastest tier (RTFx ~36x, ~1GB VRAM); binary & weights auto-download on first use':
-    'GPU CUDA，最快档（RTFx ~36x、显存约 1GB）；二进制与权重首用自动下载',
-  'whisper.cpp quant': 'whisper.cpp 量化',
-  'q5_0 = only tier (~574MB weights + ~685MB CUDA runtime, DLLs bundled — no pip cuBLAS needed). NVIDIA GPU required — falls back to faster-whisper on CPU-only machines. Weights from HuggingFace (hf-mirror fallback); binary from whisper.cpp release b5454; both auto-download on first use.':
-    'q5_0 = 唯一档（权重约 574MB + CUDA 运行时约 685MB，DLL 随包自带、无需 pip cuBLAS）。需 NVIDIA GPU——纯 CPU 机器不可用，请回落 faster-whisper。权重取自 HuggingFace（hf-mirror 兜底）；二进制取自 whisper.cpp b5454 官方预编译；均首用自动下载。',
-  // ---- ASR 页 · GPU 设定卡（第558次：装了 cuBLAS/检测到 CUDA 才渲染） ----
-  'GPU (faster-whisper)': 'GPU（faster-whisper）',
-  'Device': '设备',
-  'auto (use CUDA when detected)': 'auto（检测到 CUDA 即用）',
-  'Compute type': '计算精度',
-  'auto (int8 on CPU, float16 on CUDA)': 'auto（CPU 用 int8，CUDA 用 float16）',
-  'auto = use GPU when a CUDA device and cuBLAS are available; otherwise CPU. Takes effect on next engine start/unload (no hot switch)':
-    'auto＝检测到 CUDA 设备且 cuBLAS 可载即用 GPU，否则 CPU；改动下次引擎启动/卸载后生效（不热切）',
-  'Leave empty for automatic (CPU int8 / CUDA float16)': '留空自动（CPU 用 int8，CUDA 用 float16）',
-  'CUDA devices: {n} · cuBLAS runtime: {lib}': 'CUDA 设备：{n} · cuBLAS 运行库：{lib}',
-  'not installed': '未安装',
-  'installed': '已装',
-  'Effective device: {d}': '实际生效设备：{d}',
-  'fell back to CPU: {msg}': '已回落 CPU：{msg}',
-  'whisper GPU support not installed. Install with: {cmd}':
-    'whisper GPU 支持未安装。可运行：{cmd}',
+  'Name (unique ID)': '名称（唯一 ID）',
+  'Model family': '模型家族',
+  'whisper (default; VAD + windowed transcription)': 'whisper（默认；VAD 切窗转写）',
+  'qwen3 (no timestamps; window bounds as timeline)': 'qwen3（无时间戳；窗界即时间轴）',
+  'moss (speaker diarization; no VAD by default)': 'moss（说话人分离；默认不用 VAD）',
+  'GGUF file name (stored in backend/models/)': 'GGUF 文件名（存放于 backend/models/）',
+  'HF repo (empty = locate only, no auto-download)': 'HF 仓库（留空＝只查找不自动下载）',
+  'VAD (blank = family default)': 'VAD（留空按模型家族默认）',
+  'Family default (whisper/qwen3 on, moss off)': '按家族默认（whisper/qwen3 开，moss 关）',
+  'Max window seconds (blank = family default)': '单窗最长秒数（留空按家族默认）',
+  'Diarize (speaker labels; blank = off)': '说话人分离（留空＝关）',
+  'Off (default)': '关（默认）',
+  'VAD params (blank = built-in defaults)': 'VAD 参数（留空＝内置默认）',
+  'Delete card {name}? (the gguf file in backend/models/ is kept)':
+    '删除卡片 {name}？（backend/models/ 里的 gguf 文件保留）',
+  'Model downloaded into backend/models/.': '模型已下载到 backend/models/。',
   'Result Cache': '结果缓存',
   '{n} entries': '{n} 条',
   'Clear cache': '清空缓存',

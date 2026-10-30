@@ -1,32 +1,45 @@
 // =============================================================================
-// 站点 CDN 翻译包引擎（第561次起，src/lib/word-db/trans-pack.js；第563次改站点源）
-// 职责：把站点 CDN 的离线翻译包
-//   （data/<learn>/translations_<meaning>.json.gz，明文 JSON {word:[defs...]}）
-//   下载、校验、解码后批量写入词典 d_trans 分表（translationLang=meaning）——
-//   此后 translator 首层词典缓存即命中（getWordCached 按 translationLang 校验语言对）。
-//   泛化内置英中翻译包（loadBuiltinEnZh，本地 en→zh）到全语言对。
+// 翻译包引擎（第561次起；第563次改站点源；第569次修落库顺序/解码分流；第570次三源链）
+// 职责：把离线翻译包下载、校验、解码后批量写入词典 d_trans 分表（translationLang=
+//   meaning）——此后 translator 首层词典缓存即命中（getWordCached 按 translationLang
+//   校验语言对）。泛化内置英中翻译包（loadBuiltinEnZh，本地 en→zh）到全语言对。
 // 权威源口径（分轮裁定）：
 //   en→zh 用内置包（第561次五轮"英中翻译包用之前的"，本引擎对该语言对直接跳过）；
-//   其余语言对站点 CDN 包覆盖写为权威（"新增的放 CDN，之前文件依旧在"），
-//   内置包仅覆盖 en→zh。
-// 分发依据：VocabRadar/docs/data-pipeline.md §7.4——HF 只做构建期数据源，
-//   端上运行时一律从自有域名消费；网站随站部署 web/public/data/<lang>/。
-//   gz 容器（Firefox DecompressionStream 不支持 brotli），与近邻表同因。
+//   其余语言对在线包覆盖写为权威（"新增的放 CDN，之前文件依旧在"）。
+// 源链（第570次，用户裁定"先找hf，其次找网站"；结构与 sw/wf.js 词频源链同构）：
+//   ①hf-mirror——HF 数据集 vocabradar/WordTranslation（data/<src>_<dst>.jsonl.gz，
+//     files.json bytes+SHA-256 校验；匿名主源，国内可达稳定）；
+//   ②站点——siteUrl()/data/<src>/translations_<dst>.json.gz + manifest.json
+//     （第563次形态，totalEntries 校验，静态直链）；
+//   ③huggingface.co 直连——殿后（国内常不可达，实测 HTTP 000 超时）。
+//   逐源失败如实日志（URL+原因）后落下一源，不熔断；成功源随 rec.src 记档，
+//   30 天对账回同源（"对账按安装来源回同源"，wf 同口径）。
+// 校验（用户裁定"哪个源出来的用哪个源的校验"，wf 同款）：
+//   HF 源 = files.json bytes+SHA-256 双比对（截断/篡改即弃，清单与文件同源）；
+//   站点源 = manifest.totalEntries 与解包键数严格相等（第563次裁定沿用）；
+//   外加 gzip/magic 与 JSON 结构校验。
+// 第569次修复（站点 Content-Encoding: gzip 事故，实测根因）：站点静态服务 .gz 带
+//   CE:gzip 时浏览器 fetch 强制自动解压，fetchBuf 到手的是明文 JSON——旧码把它当
+//   gzip 原件先 idbRawPut 落库再解码，DecompressionStream 对明文 JSON 报裸
+//   "TypeError: Failed to fetch"（Chromium 对消费出错流的固定文案，伪装成网络错误），
+//   且坏原件已入库，30 天内快路每次秒炸。三点根治：
+//   ① decodeText 按 gzip magic（1f8b）分流：gzip 走 gunzip，否则按明文读（两种
+//     服务形态都兼容），解包全程包错误（带 file/字节数/magic 上下文）；
+//   ② 校验先于落库：下载件经解包+结构+条目数校验全过才 idbRawPut（对齐本文件
+//     "校验失败不覆盖旧原件"的既有承诺），校验不过零落库；
+//   ③ 坏包自愈：既有原件解码失败＝坏包，删 rawfile（idbRawDelete）走源链重拉。
 // 三态（每语言对一个 state，_inflight 去重）：
 //   ① d_trans 该语言对计数达标 + rawfiles 原件在手且未过期 → 快速返回（零网络）；
-//   ② 原件在手（计数不足或包更新）→ 解码回填（无网络）；
-//   ③ 全无 → 拉 manifest（条目数基准）→ 拉 .json.gz → 解码回填。
-// 校验（用户裁定"站点单源 + manifest 字节数/结构校验"）：站点无 sha256，
-//   故以 manifest.totalEntries 与解包后键数严格相等为完整性闸门（截断/换包即拒），
-//   外加 gzip 解压、JSON 对象、defs 数组三重结构校验；校验失败不覆盖旧原件。
-// 30 天过期（用户裁定"原始文件过期时间设定为30天"）：原件 ts 超 30 天时重取
-//   manifest——generatedAt 未变仅续期时间戳，变了重新下载回填；对账失败保守保留
-//   旧包（下轮再对账，不遮蔽：日志明示）。
+//   ② 原件在手（计数不足）→ 按来源格式解码回填（无网络；坏包自愈走③）；
+//   ③ 全无/上游更新/坏包 → 源链逐源拉取校验解码回填。
+// 30 天过期（用户裁定"原始文件过期时间设定为30天"）：原件 ts 超 30 天时回同源
+//   对账——基线未变仅续期时间戳，变了重拉重填；对账失败保守保留旧包（下轮再对账，
+//   不遮蔽：日志明示）。
 // 仅 SW 上下文实际执行（db-ops getDB 的 isSW 守卫拒绝 CS 调用）；
 //   CS 经 sw-channel WORD_DB_TRANS_PACK 消息路由到 ensureTransPack。
 // =============================================================================
 import {
-  idbRawGet, idbRawPut, idbBulkTrans, idbCountTransPair
+  idbRawGet, idbRawPut, idbRawDelete, idbBulkTrans, idbCountTransPair
 } from './db-ops.js';
 import { isSW } from './env.js';
 
@@ -39,13 +52,28 @@ const TRANS_FILL_MIN = 1000;
 const TRANS_CHUNK = 2000;
 // 失败退避：下载/解码失败后 10 分钟内快速失败（防页面反复触发重试风暴）
 const FAIL_BACKOFF_MS = 10 * 60 * 1000;
-// 数据文件超时（翻译包 0.2~1.1MB gz，30s 足够；弱网也够）
+// 数据文件超时（翻译包 0.4~1MB gz，30s 足够；弱网也够）
 const PACK_FETCH_TIMEOUT_MS = 30000;
-// manifest 小文件超时（10s，同 wf.js 的小 json 口径）
+// manifest/files.json 小文件超时（10s，同 wf.js 的小 json 口径）
 const MANIFEST_TIMEOUT_MS = 10000;
 // 站点只发布 en/zh 两种释义语言的翻译包（契约 §7.1 数据集边界）；
 //   其余释义语言端点上本就无包，直接跳过，不去打 404（避免 10min 退避噪声）。
 const PACK_DST = new Set(['en', 'zh']);
+
+// 第570次：HF 数据集 vocabradar/WordTranslation（先 HF 后站点源链的主源）
+//   文件 data/<src>_<dst>.jsonl.gz（files.json 清单 162 包，语言码 2-3 位小写字母）
+const WT_BASE = 'datasets/vocabradar/WordTranslation/resolve/main/';
+const WT_FILE_RE = /^data\/([a-z]{2,3})_([a-z]{2,3})\.jsonl\.gz$/;
+const HF_MIRROR_BASE = 'https://hf-mirror.com/' + WT_BASE;
+const HF_DIRECT_BASE = 'https://huggingface.co/' + WT_BASE;
+// 源链（wf.js WF_FILE_SOURCES 同构）：①镜像 ②站点 ③HF 直连
+const TRANS_FILE_SOURCES = [
+  { key: 'mirror', base: HF_MIRROR_BASE },
+  { key: 'site', site: true },
+  { key: 'hf', base: HF_DIRECT_BASE },
+];
+// files.json 双域（清单逐源缓存时在镜像/直连间回退；数据文件本身走源链 base）
+const HF_HOSTS = ['https://hf-mirror.com/', 'https://huggingface.co/'];
 
 // 站点数据源判定（与 embeddings-engine.js / content/ws/draft-export.js 同一推导，
 //   三处常量需同步）：商店安装（manifest 带 update_url）→ 线上站；本地开发 → 本地站。
@@ -82,7 +110,27 @@ async function fetchBuf(url, timeoutMs, what) {
 }
 
 /**
- * 拉取翻译包清单（明文 JSON，供条目数校验与 30 天对账）
+ * 原件字节 → 文本（第569次：按 gzip magic 分流）。
+ * gzip 原件（正常形态）走 gunzip；非 gzip（站点带 Content-Encoding: gzip 时浏览器
+ * 已代为解压）按明文读——HTML 兜底页等垃圾由上层 JSON 解析如实报错（带上下文），
+ * 绝不裸抛 Chromium 的 "Failed to fetch"。
+ */
+async function decodeText(gzBuf, file) {
+  const u8 = new Uint8Array(gzBuf);
+  const magic = u8.length >= 2 ? ((u8[0] << 8) | u8[1]) : 0;
+  if (magic === 0x1f8b) {
+    try {
+      const stream = new Response(u8).body.pipeThrough(new DecompressionStream('gzip'));
+      return await new Response(stream).text();
+    } catch (e) {
+      throw new Error('翻译包 gunzip 失败（' + file + '，' + u8.byteLength + 'B）: ' + ((e && e.message) || e));
+    }
+  }
+  return new TextDecoder().decode(u8);
+}
+
+/**
+ * 拉取站点翻译包清单（明文 JSON，供条目数校验与 30 天对账）
  * @returns {Promise<{totalEntries:number, generatedAt:number}>}
  */
 async function fetchPackManifest(src, dst) {
@@ -102,35 +150,14 @@ async function fetchPackManifest(src, dst) {
   return { totalEntries: total, generatedAt: Number.isFinite(j.generatedAt) ? j.generatedAt : 0 };
 }
 
-/**
- * 解码站点翻译包（gzip JSON 对象 {word:[defs]}）→ d_trans 条目
- * 口径对齐 loadBuiltinEnZh：translations 数组去重取前 5，join(' | ')（splitTransLines
- * 按词性段拆行渲染）；word 统一小写（词典主键口径）。坏行跳过计数。
- * @param {ArrayBuffer} gzBuf gzip 原件
- * @param {number} totalEntries manifest 条目数基准（键数必须严格相等）
- * @returns {Promise<{entries:Array<{word:string,translation:string}>, bad:number, keys:number}>}
- */
-async function decodeSitePack(gzBuf, totalEntries) {
-  const stream = new Response(new Uint8Array(gzBuf)).body.pipeThrough(new DecompressionStream('gzip'));
-  const text = await new Response(stream).text();
-  let obj;
-  try {
-    obj = JSON.parse(text);
-  } catch (e) {
-    throw new Error('翻译包解压后非 JSON: ' + ((e && e.message) || e));
-  }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-    throw new Error('翻译包结构异常（应为 {word:[defs]} 对象）');
-  }
-  const keys = Object.keys(obj);
-  if (keys.length !== totalEntries) {
-    throw new Error('翻译包条目数不符: 解包 ' + keys.length + ' ≠ manifest ' + totalEntries + '（截断/换包？）');
-  }
+/** 词目/释义归一（对齐 loadBuiltinEnZh）：word 小写去空白；释义去重取前 5
+ *   join(' | ')（splitTransLines 按词性段拆行渲染）；无有效释义计坏行。 */
+function normalizeWordEntries(rawMap) {
   const entries = [];
   let bad = 0;
-  for (const rawWord of keys) {
+  for (const rawWord in rawMap) {
     const w = String(rawWord).trim().toLowerCase();
-    const trs = Array.isArray(obj[rawWord]) ? obj[rawWord] : null;
+    const trs = Array.isArray(rawMap[rawWord]) ? rawMap[rawWord] : null;
     if (!w || !trs) { bad += 1; continue; }
     const items = [];
     for (const t of trs) {
@@ -142,7 +169,112 @@ async function decodeSitePack(gzBuf, totalEntries) {
     if (items.length > 0) entries.push({ word: w, translation: items.join(' | ') });
     else bad += 1;
   }
+  return { entries, bad, keys: Object.keys(rawMap).length };
+}
+
+/**
+ * 站点源解码：明文 JSON 对象 {word:[defs]}（第563次形态；gzip/明文经 decodeText 分流）。
+ * 完整性闸门：解包键数与 manifest.totalEntries 严格相等（截断/换包即拒）。
+ */
+async function decodeSitePack(gzBuf, totalEntries, file) {
+  const text = await decodeText(gzBuf, file);
+  let obj;
+  try {
+    obj = JSON.parse(text);
+  } catch (e) {
+    const u8 = new Uint8Array(gzBuf);
+    const magic = u8.length >= 2 ? ((u8[0] << 8) | u8[1]) : 0;
+    throw new Error('翻译包解压后非 JSON（' + file + '，' + u8.byteLength + 'B，magic 0x' + magic.toString(16) + '）: ' + ((e && e.message) || e));
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new Error('翻译包结构异常（应为 {word:[defs]} 对象，' + file + '）');
+  }
+  const keys = Object.keys(obj);
+  if (keys.length !== totalEntries) {
+    throw new Error('翻译包条目数不符: 解包 ' + keys.length + ' ≠ manifest ' + totalEntries + '（截断/换包？' + file + '）');
+  }
+  const { entries, bad } = normalizeWordEntries(obj);
   return { entries, bad, keys: keys.length };
+}
+
+/**
+ * HF 源解码：JSONL 每行 {"word":"de","translations":[...]}（wiktextract+PanLex+
+ * 本地模型补缺包）。完整性由 files.json bytes+SHA-256 在下载时把关（同源清单），
+ * 此处只做结构解析（坏行计数，空包如实抛）。
+ */
+async function decodeHfPack(gzBuf, file) {
+  const text = await decodeText(gzBuf, file);
+  const rawMap = {};
+  let bad = 0, lines = 0;
+  for (const line of text.split('\n')) {
+    const s = line.trim();
+    if (!s) continue;
+    lines += 1;
+    try {
+      const j = JSON.parse(s);
+      if (j && typeof j.word === 'string' && j.word && Array.isArray(j.translations)) {
+        rawMap[j.word] = j.translations;
+      } else {
+        bad += 1;
+      }
+    } catch (_) { bad += 1; }
+  }
+  if (lines === 0) throw new Error('翻译包 JSONL 为空（' + file + '）');
+  const norm = normalizeWordEntries(rawMap);
+  return { entries: norm.entries, bad: bad + norm.bad, keys: norm.keys };
+}
+
+// files.json 清单缓存（每数据集 base 一份；失败不缓存允许重试——wf.getWfFilesJson 同语义）
+const _hfFilesCache = new Map(); // base -> Promise<manifest|null>
+
+function getHfFilesJson(base) {
+  if (!_hfFilesCache.has(base)) {
+    const p = (async () => {
+      for (const host of HF_HOSTS) {
+        try {
+          const buf = await fetchBuf(host + base + 'files.json', MANIFEST_TIMEOUT_MS, 'HF files.json');
+          const j = JSON.parse(new TextDecoder().decode(new Uint8Array(buf)));
+          if (j && Array.isArray(j.files) && j.files.length) return j;
+        } catch (e) {
+          console.warn('[VocabRadar][word-db] HF files.json 拉取失败 ' + host + base + 'files.json: ' + ((e && e.message) || e));
+        }
+      }
+      return null;
+    })().then((j) => {
+      if (!j) _hfFilesCache.delete(base); // 失败不缓存，允许下次重试
+      return j;
+    });
+    _hfFilesCache.set(base, p);
+  }
+  return _hfFilesCache.get(base);
+}
+
+/** SW 恒 secure context 可用 crypto.subtle；CS 误直调（非安全上下文）时如实报错 */
+async function sha256Hex(buf) {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error('crypto.subtle 不可用（非安全上下文？）');
+  }
+  const digest = await crypto.subtle.digest('SHA-256', buf);
+  return Array.prototype.map.call(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** HF 数据集文件拉取（files.json bytes+SHA-256 双校验；白名单限定 data/<src>_<dst>.jsonl.gz） */
+async function fetchHfPackFile(src, dst, base, pair) {
+  const file = 'data/' + src + '_' + dst + '.jsonl.gz';
+  if (!WT_FILE_RE.test(file)) throw new Error('HF 文件名非白名单: ' + file);
+  const manifest = await getHfFilesJson(base);
+  if (!manifest) throw new Error('HF files.json 不可得（' + base + 'files.json）');
+  const entry = manifest.files.find((f) => f.file === file);
+  if (!entry || !entry.sha256) throw new Error('HF files.json 无该文件 entry: ' + file);
+  const buf = await fetchBuf(base + file, PACK_FETCH_TIMEOUT_MS, pair + ' 翻译包(HF)');
+  if (entry.bytes && buf.byteLength !== entry.bytes) {
+    throw new Error('HF 包字节数不符: ' + buf.byteLength + ' ≠ files.json ' + entry.bytes + '（' + file + '）');
+  }
+  const hex = await sha256Hex(buf);
+  if (hex !== String(entry.sha256).toLowerCase()) {
+    throw new Error('HF 包 SHA-256 不符（截断/篡改？' + file + '）');
+  }
+  return { buf, file, bytes: buf.byteLength, sha256: hex };
 }
 
 /** 分片写 d_trans（块间让出事件循环，SW 保持可响应；对齐 sw-channel 批量节奏） */
@@ -156,8 +288,72 @@ async function fillTrans(learn, entries, meaning) {
   return written;
 }
 
+// 第570次：源链逐源拉取——每源"清单+文件+校验+解码"全同源，逐源失败如实日志后
+//   落下一源；全败抛出（错误含各源 URL 与原因）。校验全过才落 rawfiles（第569次
+//   "校验先于落库"沿用），成功源记 rec.src 供 30 天对账回同源。
+async function fetchPackFromChain(src, dst, pair, rawKey) {
+  const siteFile = 'data/' + src + '/translations_' + dst + '.json.gz';
+  const siteBase = siteUrl();
+  const errs = [];
+  for (const source of TRANS_FILE_SOURCES) {
+    const where = source.site ? ('站点 ' + siteBase + '/' + siteFile) : (source.key + ' ' + source.base);
+    try {
+      let rec, decoded;
+      if (source.site) {
+        const mf = await fetchPackManifest(src, dst);
+        const buf = await fetchBuf(siteBase + '/' + siteFile, PACK_FETCH_TIMEOUT_MS, pair + ' 翻译包(站点)');
+        decoded = await decodeSitePack(buf, mf.totalEntries, siteFile);
+        rec = { k: rawKey, kind: 'wts', src: 'site', file: siteFile, gz: buf, bytes: buf.byteLength, generatedAt: mf.generatedAt, totalEntries: mf.totalEntries, ts: Date.now() };
+        console.log('[VocabRadar][word-db] transPack ' + pair + ' ← 站点 ' + siteBase + '/' + siteFile + '（条目数校验通过）');
+      } else {
+        const hf = await fetchHfPackFile(src, dst, source.base, pair);
+        decoded = await decodeHfPack(hf.buf, hf.file);
+        rec = { k: rawKey, kind: 'wts', src: source.key, file: hf.file, gz: hf.buf, bytes: hf.bytes, sha256: hf.sha256, totalEntries: decoded.keys, ts: Date.now() };
+        console.log('[VocabRadar][word-db] transPack ' + pair + ' ← ' + source.base + hf.file + '（SHA-256 校验通过）');
+      }
+      await idbRawPut(rec);
+      return { rec, decoded };
+    } catch (e) {
+      errs.push(where + ' -> ' + ((e && e.message) || e));
+      console.warn('[VocabRadar][word-db] transPack ' + pair + ' 源失败，落下一源 ' + where + ': ' + ((e && e.message) || e));
+    }
+  }
+  throw new Error('transPack 全源失败: ' + errs.join(' | '));
+}
+
+// 30 天过期对账（回同源：第561~569 次无 src 旧记录一律按站点源对账）。
+//   @returns {Promise<{unchanged:boolean}>} 对账网络失败向上抛（调用方保守保留旧包）。
+async function reconcilePack(rec, src, dst, pair) {
+  if ((rec.src === 'mirror' || rec.src === 'hf') && WT_FILE_RE.test(rec.file || '')) {
+    const base = rec.src === 'mirror' ? HF_MIRROR_BASE : HF_DIRECT_BASE;
+    const manifest = await getHfFilesJson(base);
+    if (!manifest) throw new Error('HF files.json 不可得（对账）');
+    const entry = manifest.files.find((f) => f.file === rec.file);
+    if (!entry || !entry.sha256) throw new Error('HF files.json 无基线文件（对账）: ' + rec.file);
+    const unchanged = String(entry.sha256).toLowerCase() === String(rec.sha256 || '').toLowerCase();
+    console.log('[VocabRadar][word-db] transPack ' + pair + ' 30天对账(' + rec.src + '): ' + (unchanged ? 'SHA-256 基线未变，续期' : '上游已更新，重拉'));
+    return { unchanged };
+  }
+  const mf = await fetchPackManifest(src, dst);
+  const unchanged = !!(mf.generatedAt && rec.generatedAt && mf.generatedAt === rec.generatedAt);
+  console.log('[VocabRadar][word-db] transPack ' + pair + ' 30天对账(site): ' + (unchanged ? 'generatedAt 未变，续期' : 'generatedAt 已变，重拉'));
+  return { unchanged };
+}
+
+// 既有原件解码（按安装来源选格式；第561~569 次无 src 旧记录一律按站点源处理）
+async function decodeStoredPack(rec, pair) {
+  const file = rec.file || ('rawfiles ' + rec.k);
+  if ((rec.src === 'mirror' || rec.src === 'hf') && WT_FILE_RE.test(rec.file || '')) {
+    return await decodeHfPack(rec.gz, file);
+  }
+  if (!Number.isFinite(rec.totalEntries)) {
+    throw new Error('transPack 原件缺条目数基准（' + rec.k + '），无法完整性校验，拒绝回填');
+  }
+  return await decodeSitePack(rec.gz, rec.totalEntries, file);
+}
+
 /**
- * 确保翻译包就绪（下载/回填/过期对账），详见文件头三态。
+ * 确保翻译包就绪（下载/回填/过期对账/坏包自愈），详见文件头三态与源链。
  * @param {string} learn 源语言（学习语言）
  * @param {string} meaning 释义语言（目标语言）
  * @returns {Promise<{ok:boolean, filled?:boolean, cached?:boolean, skipped?:string,
@@ -171,8 +367,8 @@ export async function ensureTransPack(learn, meaning) {
   }
   if (src === dst) return { ok: true, skipped: 'same-lang' };
   // 第561次五轮（用户裁定"英中翻译包用之前的"）：en→zh 恢复内置 ECDICT+LLM 定稿包
-  //   （src/data/en/translations_zh.jsonl 随包，projection.js 装载），站点翻译包不再
-  //   下载/覆盖该语言对；其余语言对（含 zh→en）照旧走站点 CDN。
+  //   （src/data/en/translations_zh.jsonl 随包，projection.js 装载），在线包不再
+  //   下载/覆盖该语言对；其余语言对（含 zh→en）照旧走源链。
   if (src === 'en' && dst === 'zh') return { ok: true, skipped: 'builtin-en-zh' };
   if (!PACK_DST.has(dst)) return { ok: true, skipped: 'no-pack-for-meaning:' + dst };
   if (!isSW) return { ok: false, error: 'transPack: SW only' };
@@ -190,12 +386,11 @@ export async function ensureTransPack(learn, meaning) {
     return { ok: false, error: 'transPack: 近期失败退避中（' + Math.ceil(((_failUntil.get(pair) || 0) - Date.now()) / 1000) + 's）' };
   }
   const p = (async () => {
-    const file = 'data/' + src + '/translations_' + dst + '.json.gz';
-    // 新键前缀 wts|（站点源）：旧版 HF 原件 wt| 不再命中，切换后自然重拉一次；
-    //   旧记录保留在 rawfiles 不主动删（无删除原语，属可复取缓存）。
+    // 新键前缀 wts|（第563次起）：旧版 HF 原件 wt| 不再命中；坏原件由自愈路删除
+    //   （idbRawDelete），正常原件永久保留。
     const rawKey = 'wts|' + pair;
-    const url = siteUrl() + '/' + file;
     let rec = await idbRawGet(rawKey);
+    let decoded = null;
     if (rec && rec.gz) {
       // ① 快路：d_trans 该语言对已满 + 原件未过期 → 零网络返回
       const expired = !rec.ts || (Date.now() - rec.ts > RAW_TTL_MS);
@@ -206,11 +401,11 @@ export async function ensureTransPack(learn, meaning) {
           return { ok: true, filled: true, cached: true, words: cnt };
         }
       } else {
-        // 30 天过期对账（用户裁定）：generatedAt 未变仅续期；变了重拉重填；
-        //   对账失败保守保留旧包继续用（下轮再对账）。
+        // 30 天过期对账（用户裁定）：回同源比对基线——未变仅续期；变了重拉重填；
+        //   对账失败保守保留旧包继续用（下轮再对账，不遮蔽：日志明示）。
         try {
-          const mf = await fetchPackManifest(src, dst);
-          if (mf.generatedAt && rec.generatedAt && mf.generatedAt === rec.generatedAt) {
+          const r = await reconcilePack(rec, src, dst, pair);
+          if (r.unchanged) {
             await idbRawPut(Object.assign({}, rec, { ts: Date.now() }));
             const cnt = await idbCountTransPair(src, dst);
             if (cnt >= TRANS_FILL_MIN) {
@@ -218,30 +413,35 @@ export async function ensureTransPack(learn, meaning) {
               return { ok: true, filled: true, cached: true, words: cnt, renewed: true };
             }
           } else {
-            const buf = await fetchBuf(url, PACK_FETCH_TIMEOUT_MS, pair + ' 翻译包（过期重拉）');
-            rec = { k: rawKey, kind: 'wts', gz: buf, bytes: buf.byteLength, generatedAt: mf.generatedAt, totalEntries: mf.totalEntries, ts: Date.now() };
-            await idbRawPut(rec);
+            rec = null; // 上游已更新，废弃旧原件走③源链重拉
           }
         } catch (e) {
           console.warn('[VocabRadar][word-db] transPack ' + pair + ' 30天对账失败（保留旧包）: ' + ((e && e.message) || e));
         }
       }
     } else {
-      // ③ 全无：manifest（条目数基准）→ 下载 → 落 rawfiles
-      const mf = await fetchPackManifest(src, dst);
-      const buf = await fetchBuf(url, PACK_FETCH_TIMEOUT_MS, pair + ' 翻译包');
-      rec = { k: rawKey, kind: 'wts', gz: buf, bytes: buf.byteLength, generatedAt: mf.generatedAt, totalEntries: mf.totalEntries, ts: Date.now() };
-      await idbRawPut(rec);
+      rec = null;
     }
-    // ② 解码回填 d_trans（覆盖写：站点 CDN 包为翻译权威源，用户裁定"翻译采用此"）
-    if (!Number.isFinite(rec.totalEntries)) {
-      throw new Error('transPack 原件缺条目数基准（' + rawKey + '），无法完整性校验，拒绝回填');
+    // ③ 全无/上游更新：源链逐源拉取（校验全过才落 rawfiles）
+    if (!rec) {
+      ({ rec, decoded } = await fetchPackFromChain(src, dst, pair, rawKey));
     }
-    const { entries, bad, keys } = await decodeSitePack(rec.gz, rec.totalEntries);
-    if (entries.length === 0) throw new Error('transPack 解码为空（' + file + '，键 ' + keys + '，坏行 ' + bad + '）');
-    const written = await fillTrans(src, entries, dst);
+    // ② 解码回填 d_trans（覆盖写：在线包为翻译权威源，用户裁定"翻译采用此"）。
+    //   下载路已解码则直接用；既有原件按其来源格式解码，失败即坏包——第569次自愈：
+    //   删 rawfile 走③源链重拉重校验，不再让坏包毒化快路。
+    if (!decoded) {
+      try {
+        decoded = await decodeStoredPack(rec, pair);
+      } catch (e) {
+        console.warn('[VocabRadar][word-db] transPack ' + pair + ' 既有原件解码失败，判坏包删除重拉: ' + ((e && e.message) || e));
+        try { await idbRawDelete(rawKey); } catch (_) { /* 删除失败不影响重拉（落库会覆盖） */ }
+        ({ rec, decoded } = await fetchPackFromChain(src, dst, pair, rawKey));
+      }
+    }
+    if (decoded.entries.length === 0) throw new Error('transPack 解码为空（' + (rec.file || rawKey) + '，键 ' + decoded.keys + '，坏行 ' + decoded.bad + '）');
+    const written = await fillTrans(src, decoded.entries, dst);
     _done.add(pair);
-    console.log('[VocabRadar][word-db] transPack ' + pair + ' 回填完成: ' + written + ' 词（键 ' + keys + '，坏行 ' + bad + '，d_trans tlang=' + dst + '），翻译缓存即席命中，在线只补缺词');
+    console.log('[VocabRadar][word-db] transPack ' + pair + ' 回填完成: ' + written + ' 词（源 ' + (rec.src || 'site') + ' ' + (rec.file || '') + '，键 ' + decoded.keys + '，坏行 ' + decoded.bad + '，d_trans tlang=' + dst + '），翻译缓存即席命中，在线只补缺词');
     return { ok: true, filled: true, words: written };
   })();
   _inflight.set(pair, p);

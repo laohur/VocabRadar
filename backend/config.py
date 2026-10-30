@@ -240,6 +240,56 @@ _BUILTIN_CARDS = [
     },
 ]
 
+# ASR 内置三卡（2026-10-29 用户裁定：后端统一 transcribe.cpp，卡片驱动；
+# builtin 只读，用户可另存新卡改量化/参数）。字段与 core/asr_tc.normalize_card
+# 同构；vad_params 默认取 fw 同口径（threshold 0.5 / min_speech_ms 250 /
+# min_silence_ms 2000 / speech_pad_ms 400——asr_job 第564次 _WINDOW_MERGE_GAP
+# 的参数依据，行为零回归）。全部来自 handy-computer 官方 gguf（library 即
+# transcribe.cpp），文件名字节数已对 repo tree 逐一核实。
+_BUILTIN_ASR_CARDS = [
+    {
+        "name": "whisper-large-v3-turbo",
+        "family": "whisper",
+        "gguf": "whisper-large-v3-turbo-Q4_K_M.gguf",
+        "hf_repo": "handy-computer/whisper-large-v3-turbo-gguf",
+        "vad": "on",
+        "vad_params": {"threshold": 0.5, "min_speech_ms": 250,
+                       "min_silence_ms": 2000, "speech_pad_ms": 400},
+        "max_window_sec": 60,
+        "diarize": "off",
+        "diarize_capable": False,
+        "desc": "默认 ASR 模型（99 语言，段级时间戳；Q4_K_M 约 536MB 盘；VAD 切窗 ≤60s）",
+        "desc_en": "default ASR model (99 languages, segment timestamps; Q4_K_M ~536MB; VAD windows <=60s)",
+    },
+    {
+        "name": "qwen3asr-1.7B",
+        "family": "qwen3",
+        "gguf": "Qwen3-ASR-1.7B-Q4_K_M.gguf",
+        "hf_repo": "handy-computer/Qwen3-ASR-1.7B-gguf",
+        "vad": "on",
+        "vad_params": {"threshold": 0.5, "min_speech_ms": 250,
+                       "min_silence_ms": 2000, "speech_pad_ms": 400},
+        "max_window_sec": 30,
+        "diarize": "off",
+        "diarize_capable": False,
+        "desc": "多语言备选（约 30 语言；无段内时间戳，按 VAD 窗界出段；Q4_K_M 约 1.26GB 盘；窗上限 30s——韩语超 30s 段末幻觉为模型已知问题）",
+        "desc_en": "multilingual alternative (~30 languages; no in-segment timestamps, segments follow VAD window bounds; Q4_K_M ~1.26GB; 30s window cap — Korean >30s end-of-segment hallucination is a known model issue)",
+    },
+    {
+        "name": "moss",
+        "family": "moss",
+        "gguf": "MOSS-Transcribe-Diarize-Q4_K_M.gguf",
+        "hf_repo": "handy-computer/moss-transcribe-diarize-gguf",
+        "vad": "off",
+        "vad_params": {},
+        "max_window_sec": 60,
+        "diarize": "on",
+        "diarize_capable": True,
+        "desc": "中英模型，唯一支持说话人分离（Q4_K_M 约 617MB 盘；默认不跑 VAD，按固定时长时间窗 ≤60s 切分转写；说话人标签逐窗独立聚类，跨窗一致性仅供参考）",
+        "desc_en": "zh/en model, the only one with speaker diarization (Q4_K_M ~617MB; no VAD by default — fixed-length time windows <=60s; per-window speaker IDs are clustered independently, cross-window consistency not guaranteed)",
+    },
+]
+
 DEFAULTS = {
     "port": 7777,            # 对外端口（扩展与管理界面固定指向）
     "host": "127.0.0.1",     # 只绑回环，不暴露局域网
@@ -264,32 +314,23 @@ DEFAULTS = {
         "cards": _BUILTIN_CARDS,
     },
     "asr": {
-        "engine": "faster-whisper",  # faster-whisper | qwen3-asr | moss | whisper-cpp（多引擎，评审 2026-10）
+        # 2026-10-29 统一 transcribe.cpp（用户裁定，唯一引擎；旧多引擎键
+        # whisper_device/whisper_compute_type/qwen3_size/moss_quant/
+        # moss_model_path/wcpp_quant 废弃不再读，磁盘残留无害）
+        "engine": "transcribe-cpp",
+        # 当前选中卡（= asr.cards 卡名）；失效回落首卡（asr_tc.current_card）
+        "model": "whisper-large-v3-turbo",
+        "cards": _BUILTIN_ASR_CARDS,
         "mode": "on-demand",
         "stopped": True,
         "cache": True,
-        # 转写并发槽位（默认 4，取代第398次起的全局单路）：URL job 与同步
-        # multipart 转写共用同一槽位池，超出者排队。CPU 单路已近饱和，调高
-        # 收益有限；GPU（cuda）多路才有明显提速。
+        # 转写并发槽位（默认 4）：URL job 与同步 multipart 转写共用同一槽位
+        # 池，超出者排队。引擎按模型串行（0.x 一个 Model 仅一个 run 在飞），
+        # 多槽主要是排队与下载并行收益。
         "job_slots": 4,
-        "whisper_model": "large-v3-turbo",  # faster-whisper 档位全名：large-v3-turbo/tiny/base/small/medium/large-v3
-        # 第558次：whisper 设备（auto|cpu|cuda）。auto=检测到 CUDA 设备且 cuBLAS
-        # 可载即用 GPU，失败回落 CPU；未装 GPU 支持（nvidia-cublas-cu12）时
-        # auto/cpu 行为与历史 CPU int8 完全一致（零回归）。不热切：改动下次
-        # 引擎启动/卸载后生效（第517次口径）。
-        "whisper_device": "auto",
-        # 计算精度：空=自动（cpu→int8 / cuda→float16）；cuda 可选
-        # int8/int8_float16/float16/bfloat16，cpu 可选 int8/int8_float32/float32，
-        # 越界值加载时告警并归 int8。
-        "whisper_compute_type": "",
-        "qwen3_size": "0.6b",       # qwen3-asr 档位：0.6b（默认档，1.35GB/zh 最准）| 1.7b（质量档）
-        "moss_quant": "q4_K_M",     # moss 量化：q4_K_M（默认，最快档）| q8_0
-        "moss_model_path": "",      # moss 模型 gguf 路径覆盖；空 = backend/models/ 下默认名（缺失时自动补拉，hf → hf-mirror）
-        # whisper.cpp 量化（评审 §1.3b 第 4 适配器候选，仅 GPU）：q5_0 唯一档
-        # （官方 ggml 574MB + CUDA 二进制 685MB，DLL 随包自带）；q4_0 有损
-        # （fr 30.5/hi 44.7）、q8_0 未本地基准，均不接入。无 CUDA 设备如实
-        # 拒绝加载，指回落 faster-whisper。
-        "wcpp_quant": "q5_0",
+        # silero VAD gguf 显式路径覆盖；空 = backend/models/ 固定名（缺失
+        # 自动补拉 hf → hf-mirror）。VAD 是引擎组件不设卡。
+        "vad_model_path": "",
     },
     "ocr": {"engine": "rapidocr", "mode": "on-demand", "stopped": True},  # engine: llm | rapidocr；mode 仅 rapidocr 生效（llm 归 llm 段管）
     # 翻译模型选择（值 = translate_llm.cards 卡片名，全部走翻译专用 llama-server
@@ -356,7 +397,29 @@ def load():
     """读配置：默认值 + config.json 用户覆盖。"""
     merged = deep_merge(copy.deepcopy(DEFAULTS), _read_disk())
     _migrate_translate(merged)
+    _migrate_asr(merged)
     return merged
+
+
+def _migrate_asr(cfg):
+    """asr.engine 旧值归一 + 内置卡按名同步（内存视图，不回写磁盘——
+    2026-10-29 统一 transcribe.cpp 后旧值 faster-whisper/qwen3-asr/moss/
+    whisper-cpp 均静默回落唯一引擎；档位类旧键不迁移，选中卡缺省 whisper 卡）。
+
+    内置卡为系统所有（管理页只读、同名另存被 400 拒），磁盘里的同名条目
+    只是保存时的回声——deep_merge 列表整体覆盖，config.py 里改内置卡
+    （描述/参数）传不到存量配置，故按名用 _BUILTIN_ASR_CARDS 现值替换，
+    自定义卡不动、顺序保持。"""
+    asr = cfg.get("asr") or {}
+    eng = ((asr.get("engine")) or "").strip()
+    if eng and eng != "transcribe-cpp":
+        asr["engine"] = "transcribe-cpp"
+    builtin = {c["name"]: c for c in _BUILTIN_ASR_CARDS}
+    cards = asr.get("cards")
+    if isinstance(cards, list):
+        for i, c in enumerate(cards):
+            if isinstance(c, dict) and c.get("name") in builtin:
+                cards[i] = copy.deepcopy(builtin[c["name"]])
 
 
 def _migrate_translate(cfg):

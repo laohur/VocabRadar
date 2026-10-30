@@ -228,6 +228,10 @@
 }
 
 /* tabs：背景色区分，active 用主色浅背景，无 border-bottom */
+/* chrome 行紧凑口径（2026-10-27 用户"侧栏松垮垮、按钮大小夸张"）：
+ * `#beaver-sidebar *` 重置移除 margin/padding 后，本文件旧的大留白声明
+ * （toolbar/footer 8-12px、按钮 6-12px）首次全量渲染即"松垮"。统一对齐
+ * 文本侧栏定稿口径（工具/底行 6px 4px、标签行 6px 12px、按钮 4px 8px）。 */
 .beaver-tabs {
   display: flex;
   background: var(--beaver-bg-soft);
@@ -235,7 +239,7 @@
 
 .beaver-tab {
   flex: 1;
-  padding: 10px 12px;
+  padding: 6px 12px;
   text-align: center;
   cursor: pointer;
   color: var(--beaver-text-soft);
@@ -256,8 +260,8 @@
 .beaver-toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 4px;
+  padding: 6px 4px;
   flex-wrap: wrap;
   background: var(--beaver-bg-soft);
 }
@@ -268,7 +272,7 @@
 
 .beaver-toolbar input[type="number"] {
   width: 70px;
-  padding: 6px 8px;
+  padding: 3px 6px;
   border: none;
   background: var(--beaver-bg);
   border-radius: var(--beaver-radius-sm);
@@ -280,7 +284,7 @@
   background: var(--beaver-btn-bg);
   border: none;
   border-radius: var(--beaver-radius-sm);
-  padding: 6px 12px;
+  padding: 4px 8px;
   cursor: pointer;
   color: var(--beaver-text-soft);
   box-shadow: var(--beaver-shadow-1);
@@ -425,7 +429,10 @@
   cursor: text !important;
 }
 
-/* 注释行：grid 两列（与字幕行一致），左列时间专用留空，释义在右列对齐。 */
+/* 注释行：grid 两列（与字幕行一致），左列时间专用留空，注释内容在右列对齐。
+ * 铁律（用户反复强调）：详细模式注释「每个单词一行」，不是「每个字段一行」——
+ *   一个单词的 词头/喇叭/音标/几阶/标签/释义 全部内联在同一行自然换行；
+ *   下方各字段规则一律 inline/inline-block，禁止 display:block 让字段各占一行。 */
 .beaver-ann-line {
   display: grid;
   grid-template-columns: 3em 1fr;
@@ -444,13 +451,12 @@
 }
 
 .beaver-ann-content {
-  /* grid 第二列：释义内容，与正文对齐。
+  /* grid 第二列：注释内容，与正文对齐。
    * 显式指定 grid-column:2，左列(3em)严格留空给时间专用。
-   * 用户要求「不是叫你各项内换行，而是整体一段自然换行」。
-   * 段独立化：单词/喇叭音标/几阶/标签/释义各为独立段，
-   * 每段左右空白包裹（padding 0 6~8px），段与段上下不黏连（块级堆叠+2px 间隔），
-   * 释义保持块级自然换行。 */
+   * 用户要求「不是叫你各项内换行，而是整体一段自然换行」：
+   *   同一单词的各字段内联流动、整行自然换行，段与段不块级堆叠。 */
   grid-column: 2;
+  line-height: 1.5;
 }
 
 /* 释义区生词词头：深绿背景 + 白字，强对比度突出（句中正文浅底色，强弱对比让注释突出）。
@@ -458,19 +464,19 @@
  * 形成句中浅、注释深的强弱对比。
  * 有背景色的元素必须 display:inline-block：inline 的 background+padding
  * 不覆盖完整行高，渲染异常（用户反馈"侧栏窗口会形变"的根因）；
- * inline-block 不会在元素内部断行（单词完整不拆），inline 在任意空格断行
- * （释义自然流动）——无背景色的元素用 inline。 */
+ * inline-block 不会在元素内部断行（单词完整不拆）——但仍是行内元素，
+ * 与喇叭/音标/释义同处一行（「每个单词一行」），不独占一行。
+ * 无背景色的元素用 inline（释义自然流动）。 */
 .beaver-ann-line .beaver-ann-word {
-  display: block;
-  width: max-content;
+  display: inline-block;
   max-width: 100%;
   background: var(--beaver-primary);
   color: var(--beaver-on-primary);
   padding: 0 8px;
   border-radius: 3px;
   font-weight: 500;
-  /* 词头为独立段，左右留白包裹 */
-  margin: 2px 6px;
+  /* 与后随的喇叭/音标同段，仅右侧留白分隔 */
+  margin: 0 4px 2px 0;
 }
 
 /* 括号：紧贴生词词头，正常文字色 inline（格式 生词(注释)） */
@@ -496,22 +502,21 @@
 }
 
 .beaver-ann-line .beaver-ann-trans {
-  /* 释义为独立段，块级整体自然换行，左右留白包裹 */
-  display: block;
+  /* 行内释义：与本词其它字段同处一行，自然换行 */
+  display: inline;
   color: var(--beaver-text);
-  padding: 0 8px;
-  margin: 2px 0;
+  padding: 0 4px 0 0;
+  margin: 0;
   word-break: break-word;
 }
 
-/* 详细模式完整释义：展示词典全部条目，分号/竖线分隔不同义项 */
+/* 详细模式完整释义：展示词典全部条目，分号/竖线分隔不同义项。
+ * 行内（inline）而非块级——释义紧跟本词其它字段，整行自然换行。 */
 .beaver-ann-line .beaver-ann-detail-trans {
-  display: block;
+  display: inline;
   color: var(--beaver-text);
-  margin-top: 2px;
-  /* 释义为独立段，左右留白包裹、不触碰左缘 */
-  padding: 0 8px;
-  margin: 2px 0;
+  padding: 0 4px 0 0;
+  margin: 0;
   word-break: break-word;
   line-height: 1.5;
 }
@@ -530,18 +535,18 @@
   background: var(--beaver-secondary-container);
   color: var(--beaver-on-secondary-container);
   padding: 0 8px;
-  margin: 2px 4px;
+  margin: 0 4px 2px 0;
   border-radius: 3px;
   font-size: 0.85em;
 }
 
-/* 几阶为独立段，左右留白包裹 */
+/* 几阶：行内（与本词其它字段同一行），不独占一行 */
 .beaver-ann-line .beaver-ann-rank {
-  display: block;
+  display: inline;
   color: var(--beaver-text-soft);
   font-size: 0.85em;
-  padding: 0 6px;
-  margin: 2px 0;
+  padding: 0 4px 0 0;
+  margin: 0;
 }
 
 /* 注音：详细模式词头后的注音 span，用户要求"使用 phonemize 给单词注音，
@@ -728,22 +733,22 @@
 .beaver-footer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 12px;
+  gap: 4px;
+  padding: 6px 4px;
   background: var(--beaver-bg-soft);
   border-radius: 0 0 var(--beaver-radius) var(--beaver-radius);
 }
 
 .beaver-footer-row {
   display: flex;
-  gap: 8px;
+  gap: 4px;
 }
 
 .beaver-footer-row button {
   position: relative;
   z-index: 10;
   flex: 1;
-  padding: 8px 10px;
+  padding: 4px 8px;
   border: none;
   background: var(--beaver-btn-bg);
   border-radius: var(--beaver-radius-sm);
@@ -752,6 +757,11 @@
   pointer-events: auto;
   transition: all 0.15s;
   min-width: 0;
+  /* 单行不换行（用户历次"不至于多行"）：四钮等分后最窄处由省略号收尾，
+     避免文字折成两行把 footer 撑高 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   box-shadow: var(--beaver-shadow-1);
 }
 
@@ -769,14 +779,29 @@
   cursor: not-allowed;
 }
 
-/* icon-only 按钮（#beaver-asr-toggle/#beaver-ocr/#beaver-vote）不参与
-   flex:1 拉伸、padding 收窄，把宽度让给文字按钮，避免 footer 两排换行
-   （用户："asr ocr 下载音频按钮都改为只有图标，前两个按钮可以更窄而不至于多行"）。
-   特异性（0,2,1）高于 .beaver-footer-row button（0,1,1）与 .beaver-asr-toggle-btn（0,1,0），
-   可覆盖二者的 flex 与 padding。 */
+/* icon-only 按钮（2026-10-27 用户"除了点赞，asr ocr都带上字"后只剩
+   #beaver-vote 一个）不参与 flex:1 拉伸、padding 收窄，把宽度让给文字按钮，
+   避免 footer 两排换行。文字钮（含现带标签的 ASR/OCR）保持 4px 8px。
+   特异性（0,2,1）高于 .beaver-footer-row button（0,1,1），可覆盖其 flex 与 padding。
+   尺寸单列一档（用户"OCR按钮太小"→"比点赞按钮小多了"）：点赞是 👍👎 双字形，
+   min-width 48 + 20px 字形与同排文字钮同高观感相当。 */
 .beaver-footer-row button.beaver-icon-btn {
   flex: 0 0 auto;
-  padding: 8px 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 20px;
+  line-height: 1;
+}
+
+/* 第二排四钮全部带字（复制/OCR/对话/评论）：按内容宽度增长而非等分，
+   容器够宽时英文长词（Comment）保留全字，不够宽时等比例收缩由省略号收尾。
+   等分（flex:1 基 0）在 384px 内宽下会把 Comment 直接截掉 21px，故单列一档。 */
+.beaver-footer-text-row button {
+  flex: 1 1 auto;
 }
 
 /* P5 评价展开行（20261018 用户定稿：点 👍👎 在两排 footer 之间展开一行——
@@ -846,10 +871,10 @@
   opacity: 0.8;
 }
 
-/* 设定浮层：M3 large 圆角 + 阴影替代 border */
+/* 设定浮层：M3 large 圆角 + 阴影替代 border（top 贴紧凑顶行下沿 32px） */
 .beaver-settings-pop {
   position: absolute;
-  top: 40px;
+  top: 36px;
   right: 10px;
   width: 200px;
   background: var(--beaver-bg);
@@ -1174,18 +1199,20 @@
   color: var(--beaver-on-primary);
 }
 
-/* === 顶栏右侧操作区（界面语言 + 设定） === */
+/* === 顶栏右侧操作区（界面语言 + 设定） ===
+ * gap 4px：本规则无 ID 作用域，顶行样式（sidebar-topbar.js）失效时兜底，
+ * 旧值 32px 会让按钮间隙撑到夸张宽度。 */
 .beaver-header-actions {
   display: flex;
   align-items: center;
-  gap: 32px;
+  gap: 4px;
 }
 
 /* === 语言设置：🌐符号按钮 + 展开式三种语言面板 ===
  * 用户要求"侧栏应该用符号，展开三种选择"，参照 BeaverWord/web。
  * 🌐 图标按钮（与 ⋯ 设定按钮并列），点击展开浮层，含三种语言下拉菜单：
- *   (1) 目标语言（TRANSLATE_LANGS 42种）
- *   (2) 释义语言（TRANSLATE_LANGS 42种）
+ *   (1) 目标语言（langListTier 档位列表：小档 43 语，中/大档 WF_LANGS 运行时加载）
+ *   (2) 释义语言（同上，2026-10-29 三档数据集）
  *   (3) 界面语言（UI_LANGS 10种）
  * 浮层默认隐藏（display:none），.show 类显示。
  * 浮层 position:absolute 贴在 header 下方，背景 surface-container 区分，无 border。
@@ -1221,7 +1248,7 @@
 .beaver-lang-panel {
   display: none;
   position: absolute;
-  top: 44px;                 /* header 高度约 44px，浮层贴其下方 */
+  top: 36px;                 /* 顶行紧凑化后高约 32px，浮层贴其下方 */
   right: 12px;
   z-index: 20;
   min-width: 220px;
@@ -1275,8 +1302,8 @@
 .beaver-track-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 4px;
+  padding: 6px 4px;
   background: var(--beaver-bg-soft);
 }
 
@@ -1290,7 +1317,7 @@
   min-width: 0;
   border: none;
   border-radius: var(--beaver-radius-sm);
-  padding: 8px 10px;
+  padding: 4px 8px;
   color: var(--beaver-text-soft);
   background: var(--beaver-btn-bg);
   cursor: pointer;
@@ -1305,7 +1332,7 @@
 /* ASR 按钮：与轨道同行，靠右；无轨道时独占行右端 */
 .beaver-asr-toggle-btn {
   flex-shrink: 0;
-  padding: 8px 12px;
+  padding: 4px 8px;
   border: none;
   border-radius: var(--beaver-radius-sm);
   background: var(--beaver-bg);
@@ -1327,7 +1354,7 @@
 
 /* ASR 进度条 */
 .beaver-asr-progress {
-  padding: 8px 12px;
+  padding: 6px 4px;
   background: var(--beaver-bg-soft);
   color: var(--beaver-text-soft);
 }

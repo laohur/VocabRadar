@@ -183,9 +183,15 @@ export const LLM_DEFAULT_PROVIDER = 'pollinations';
 //   · 两条模板都保持两句话内的短度：它们会原样预填进输入框给用户看和改，
 //     复杂的输出格式契约（词典卡、JSON 之类）应放 system 位而非此处。
 export const CHAT_WORD_PROMPT = 'Explain "{text}" in {lang} as a dictionary entry: part of speech, core meanings, and one example sentence with a {lang} translation. If the context above shows how it is used, give that meaning first.';
-export const CHAT_SIDEBAR_PROMPT = 'Summarize the text above in {lang} as a bullet list: one line per main point, starting with "- ". Only the key points, concise and faithful to the original. Do not interpret or add anything. The text is video subtitles and may involve multiple speakers; never attribute the whole content to a single speaker unless explicit "Speaker N:" labels or clear textual evidence say otherwise.';
-// 说话人约束（方案 D）：同步生效于 config.json chatSidebarPrompt（出厂值第一优先，
-//   只改此处不生效——见 chat.js 第357次三级取数注释）
+// 2060-10-28 说话人混合优化：侧栏模板一分为二。视频字幕可能是多位说话人的混合转写，
+//   必须强调"不得把多人的话归给一人"；网页正文天然无说话人概念，套字幕模板反而误导模型。
+//   子类型由调用方在 kind 参数里区分：'video-sidebar' 与 'text-sidebar'。
+//   二者在 config.json 各有独立 key（chatVideoSubtitlePrompt / chatTextSidebarPrompt），
+//   引导页各一个 textarea；旧键 chatSidebarPrompt 留作迁移源（已存则复制给两个新 key 后等价失效）。
+export const CHAT_VIDEO_SIDEBAR_PROMPT = 'Summarize the video subtitles above in {lang} as a bullet list: one line per main point, starting with "- ". Only the key points, concise and faithful. Do not interpret or add anything. Keep speaker viewpoints separate: the subtitles may mix MULTIPLE speakers, so different bullet points may reflect different people\'s statements. Unless the text carries explicit "Speaker N:" labels or a single narrator is unmistakable, do not merge distinct speakers into one voice; when attribution is ambiguous, note it.';
+export const CHAT_TEXT_SIDEBAR_PROMPT = 'Summarize the text above in {lang} as a bullet list: one line per main point, starting with "- ". Only the key points, concise and faithful to the original. Do not interpret or add anything.';
+// 保留别名作兜底（仅 guide.js 默认值合并用；chat.js 已按子类型精确取值）
+export const CHAT_SIDEBAR_PROMPT = CHAT_TEXT_SIDEBAR_PROMPT;
 // 翻译提示词兜底模板：正常走 config.json 出厂值 > storage > 此常量 三级优先，
 //   由 translator/index.js 组装（{text} = 选中文本，{lang} = 释义语言名），SW 端只做哑管道直发。
 //   约束句式防 LLM 输出解释/引号等冗余内容。

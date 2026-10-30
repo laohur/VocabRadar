@@ -6,7 +6,10 @@
 //   （占位符经 ::placeholder transparent 隐藏），:focus-within 展开后显示占位符。
 //       跨模块共享状态一律来自 ./core.js，写入走 core 导出的 set_xxx 接缝，绝不另存副本。
 
-import { LANG_NAMES, TRANSLATE_LANGS, UI_LANGS, setLang, t } from '../../lib/i18n.js';
+import { LANG_NAMES, UI_LANGS, setLang, t } from '../../lib/i18n.js';
+// 2026-10-29 三档语言列表：目标/释义语言下拉按 langListTier 档位渲染
+//   （与引导页 guide.js / popup.js 同模式；中/大档经 SW WF_LANGS 运行时加载）
+import { SMALL_LANGS, WF_TIERS, DEFAULT_WF_TIER } from '../../lib/langlists.js';
 // expand 是侧栏扫描回填翻译（ws/scanner.js schedulePendingTranslate）的手势源头：
 //   展开点击（click 手势）同步链上 prime 内置翻译，扫描回填的 translate 即可复用实例。
 import { primeTranslator } from '../../lib/translator.js';
@@ -48,14 +51,14 @@ export function buildSidebar() {
     <!-- 展开面板 -->
     <div class="beaver-web-panel" id="beaver-web-panel">
       <!-- 顶行统一构建器（src/lib/sidebar-topbar.js 唯一来源）——
-           视频/文本两形态同结构同顺序；ids 映射保留既有事件绑定；✕ 仅文本侧栏 -->
-      ${buildTopbarHTML({ form: 'text', showClose: true, ids: {
+           视频/文本两形态同结构同顺序；ids 映射保留既有事件绑定；
+           顶行不放独立 ✕（用户"顶行多个关闭按钮"），关闭走 ⋯ 菜单「关闭」项 -->
+      ${buildTopbarHTML({ form: 'text', ids: {
         form: 'beaver-web-video-btn',
         lang: 'beaver-web-lang-btn',
         settings: 'beaver-web-settings-btn',
-        collapse: 'beaver-web-collapse-btn',
-        close: 'beaver-web-close-btn'
-      }, titles: { form: t('ws.videoSidebar'), settings: t('ws.settings'), collapse: t('ws.collapse'), close: t('ws.close') } })}
+        collapse: 'beaver-web-collapse-btn'
+      }, titles: { form: t('ws.videoSidebar'), settings: t('ws.settings'), collapse: t('ws.collapse') } })}
       <!-- 语言设置浮层 -->
       <!-- 用户要求"侧栏语言设定包括界面，界面有十大语言"：
            界面语言下拉框（UI_LANGS 10种），切换后实时刷新侧栏界面文案。 -->
@@ -150,9 +153,9 @@ export function buildSidebar() {
 // === 绑定事件 ===
 // 用户报障"文本侧栏不要双击就消失"：
 //   根因——展开态面板锚点与悬浮球完全重合（同为 right:16px/top:20px），双击悬浮球时
-//   第一击展开面板，第二击正好落在顶行右上角的 ◀/✕ 按钮上（球心与按钮几何重叠），
-//   侧栏立刻被折叠/关闭 = "双击就消失"。本文件从未绑定 dblclick，纯属误触。
-//   对策：展开后设 400ms 保护窗，期间忽略顶行折叠/关闭动作（含 ⋯ 内关闭项）。
+//   第一击展开面板，第二击正好落在顶行右上角的 ◀ 按钮上（球心与按钮几何重叠），
+//   侧栏立刻被折叠 = "双击就消失"。本文件从未绑定 dblclick，纯属误触。
+//   对策：展开后设 400ms 保护窗，期间忽略顶行折叠动作（⋯ 内关闭项一并受窗保护）。
 const EXPAND_GUARD_MS = 400;
 let _expandGuardUntil = 0;
 /** 展开保护窗内？（用于抑制双击第二击误触折叠/关闭） */
@@ -226,15 +229,11 @@ export function bindEvents() {
     collapse();
   });
 
-  // 收起/关闭按钮
+  // 收起按钮（顶行唯一常驻出口；关闭已收敛进 ⋯ 菜单「关闭」项）
   // 保护窗内（刚展开 400ms）忽略——防双击悬浮球第二击误触
   _root.querySelector('#beaver-web-collapse-btn').addEventListener('click', () => {
     if (inExpandGuard()) { log('展开保护窗内忽略折叠点击（疑双击误触）'); return; }
     collapse();
-  });
-  _root.querySelector('#beaver-web-close-btn').addEventListener('click', () => {
-    if (inExpandGuard()) { log('展开保护窗内忽略关闭点击（疑双击误触）'); return; }
-    close();
   });
 
   // ⋯ 设定浮层（重置位置与尺寸 / 关闭）
@@ -390,6 +389,27 @@ makeResizable();
 // === 语言面板（复用 sidebar.js 模式）===
 // 用户要求"侧栏语言设定包括界面，界面有十大语言"：
 //   新增界面语言下拉框（UI_LANGS 10种），切换后调用 setLang() 实时刷新界面文案。
+// WF_LANGS 成功结果缓存与在途请求去重（2026-10-29 三档数据集，与 guide.js/popup.js 同模式；
+//   content script 生命周期常驻，侧栏重建复用，失败清空允许重试）
+let _wfTiers = null;
+let _wfTiersPromise = null;
+function tierLangMap(tier) {
+  if (_wfTiers && _wfTiers[tier] && Object.keys(_wfTiers[tier]).length) return _wfTiers[tier];
+  return (tier === DEFAULT_WF_TIER) ? SMALL_LANGS : null;   // 中/大档未加载返回 null
+}
+function requestWfTiers() {
+  if (_wfTiersPromise) return _wfTiersPromise;
+  _wfTiersPromise = new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: 'WF_LANGS' }, (r) => {
+        if (chrome.runtime.lastError || !r || !r.ok || !r.tiers) { _wfTiersPromise = null; resolve(null); return; }
+        _wfTiers = r.tiers;
+        resolve(r.tiers);
+      });
+    } catch (e) { _wfTiersPromise = null; resolve(null); }
+  });
+  return _wfTiersPromise;
+}
 function bindLanguagePanel() {
   const langBtn = _root.querySelector('#beaver-web-lang-btn');
   const langPanel = _root.querySelector('#beaver-web-lang-panel');
@@ -403,7 +423,7 @@ function bindLanguagePanel() {
   //   释义下拉"统一英文名称"（LANG_NAMES_EN）旧决策撤销。
   // 第517次（用户令"侧栏中的语言顺序改为代码顺序"）：展示序与引导页同口径，
   //   按两位代码字典序排——[...].sort() 只排展示副本，i18n.js 原序与默认值不动。
-  const langLabel = (lang) => (LANG_NAMES[lang] ? `${lang} ${LANG_NAMES[lang]}` : lang);
+  const langLabel = (lang, name) => (name || LANG_NAMES[lang] ? `${lang} ${name || LANG_NAMES[lang]}` : lang);
   for (const lang of [...UI_LANGS].sort()) {
     const opt = document.createElement('option');
     opt.value = lang;
@@ -411,24 +431,53 @@ function bindLanguagePanel() {
     uiLangSel.appendChild(opt);
   }
 
-  // 填充目标/释义语言选项（42种）
-  for (const lang of [...TRANSLATE_LANGS].sort()) {
-    const opt1 = document.createElement('option');
-    opt1.value = lang;
-    opt1.textContent = langLabel(lang);
-    srcLangSel.appendChild(opt1);
+  // 填充目标/释义语言选项：原为 TRANSLATE_LANGS 常量（42种），2026-10-29 三档数据集
+  //   （用户裁定"形式不变内容变""只记住小档，其他靠加载"）改按 langListTier 档位——
+  //   小档同步 SMALL_LANGS；中/大档经 SW WF_LANGS 异步加载，未到达前以小档过渡，
+  //   到达后按当前档重填充（重读 storage 保持选中，不写 storage）；展示序保持代码字典序。
+  const fillTierLangSelects = (map, learn, meaning) => {
+    for (const sel of [srcLangSel, tgtLangSel]) sel.innerHTML = '';
+    for (const lang of Object.keys(map).sort()) {
+      const label = langLabel(lang, map[lang]);
+      const opt1 = document.createElement('option');
+      opt1.value = lang;
+      opt1.textContent = label;
+      srcLangSel.appendChild(opt1);
+      const opt2 = document.createElement('option');
+      opt2.value = lang;
+      opt2.textContent = label;
+      tgtLangSel.appendChild(opt2);
+    }
+    // 已存值不在当前档列表（如从其他档切来）：追加纯码项，保证选中不丢
+    for (const [sel, val] of [[srcLangSel, learn], [tgtLangSel, meaning]]) {
+      if (val && !map[val]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = val;
+        sel.appendChild(opt);
+      }
+      if (val) sel.value = val;
+    }
+  };
 
-    const opt2 = document.createElement('option');
-    opt2.value = lang;
-    opt2.textContent = langLabel(lang);
-    tgtLangSel.appendChild(opt2);
-  }
-
-  // 从 storage 读取当前语言设置
-  chrome.storage.local.get({ learnLanguage: 'en', meaningLanguage: 'zh', uiLanguage: 'en' }, (res) => {
+  // 从 storage 读取当前语言设置并按档位填充
+  chrome.storage.local.get({ learnLanguage: 'en', meaningLanguage: 'zh', uiLanguage: 'en', langListTier: DEFAULT_WF_TIER }, (res) => {
     uiLangSel.value = res.uiLanguage || 'en';
-    srcLangSel.value = res.learnLanguage || 'en';
-    tgtLangSel.value = res.meaningLanguage || 'zh';
+    const tier = WF_TIERS.includes(res.langListTier) ? res.langListTier : DEFAULT_WF_TIER;
+    let map = tierLangMap(tier);
+    if (!map) {
+      log('语言列表档位', tier, '列表未加载，先以小档过渡，WF_LANGS 到达后重填充');
+      map = SMALL_LANGS;
+      requestWfTiers().then((tiers) => {
+        if (!tiers || !srcLangSel.isConnected) return;   // 侧栏重建后不写旧 DOM
+        chrome.storage.local.get({ learnLanguage: 'en', meaningLanguage: 'zh', langListTier: DEFAULT_WF_TIER }, (s) => {
+          const nowTier = WF_TIERS.includes(s.langListTier) ? s.langListTier : DEFAULT_WF_TIER;
+          if (nowTier !== tier) return;   // 档位已变，交给当前绑定的填充流程
+          fillTierLangSelects(tierLangMap(nowTier) || SMALL_LANGS, s.learnLanguage, s.meaningLanguage);
+        });
+      });
+    }
+    fillTierLangSelects(map, res.learnLanguage || 'en', res.meaningLanguage || 'zh');
   });
 
   // 用户报障"语言设定并不通用，引导页跟侧栏中的语言设定应当通用"：
@@ -656,7 +705,7 @@ export function expand(anchor) {
 
   _root.classList.remove('collapsed');
   _root.classList.add('expanded');
-  // 开启展开保护窗——双击悬浮球时第二击会落在刚出现的顶行 ◀/✕ 上
+  // 开启展开保护窗——双击悬浮球时第二击会落在刚出现的顶行 ◀ 上
   markExpandGuard();
   // 重开侧栏时恢复网页提示——✕ 关闭曾 stopForPage（本页会话停用），
   //   按 Annotation 按钮当前态复活（active 才调 start：清 _sessionStop + startOrReport，
@@ -1426,8 +1475,8 @@ function buildSidebarText() {
  * 文本侧栏底部对话按钮——就当前页面正文发起对话。
  * 用户要求"没有内容也能唤起"——取不到正文不 toast 拦截，直接打开空面板
  *   （openChatPanel 内部对空文本隐藏引用区）。
- * 传 kind='sidebar'：用 chatSidebarPrompt（"总结上文"），正文（视口 TreeWalker
- *   自提的网页正文）由面板顶部「The context is」上下文区承载。
+ * 传 kind='text-sidebar'：用 chatTextSidebarPrompt（干净总结模板），正文（视口
+ *   TreeWalker 自提的网页正文）由面板顶部「The context is」上下文区承载。
  * 用户裁定"回装 Readability，仅仅用在给AI提取正文"：给 AI 的正文由
  *   lib/main-text.js 的 getAiMainText() 产出（Readability 优先，失败或正文过短
  *   自动回退整页直接解析）。buildSidebarText()（侧栏可视句子拼接）只是"当前视口
@@ -1448,7 +1497,7 @@ async function onChatClick() {
     const built = buildSidebarText();
     text = (built && built.text) || '';
   }
-  openChatPanel(text, 'sidebar');
+  openChatPanel(text, 'text-sidebar');
 }
 
 // 悬浮球、文本侧栏、视频侧栏不同时出现（用户裁定）。

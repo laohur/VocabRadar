@@ -120,8 +120,11 @@ export function setTracks(tracks, pickedIndex, fetchFn) {
       wantIdx = _tracks.findIndex((t) => !t.isASR && trackIdentity(t) === up);
       if (wantIdx < 0) setUserPickedTrack(null);  // 手选轨道不在列表（换集/轨源变化），失效
     }
-    sel.value = String(wantIdx >= 0 ? wantIdx : (pickedIndex || 0));
-    log('轨道选择器已设置:', _tracks.length, '条轨道(含ASR), 选中=', wantIdx >= 0 ? `${wantIdx}(手选恢复)` : pickedIndex);
+    // pickedIndex=-1（20261029 裁定：无 learn 轨默认不启用）→ 选中态空白
+    //   （selectedIndex=-1），下方自动链 cur>=0 校验不满足即自停，不误拉。
+    const defIdx = (Number.isInteger(pickedIndex) && pickedIndex >= 0) ? pickedIndex : -1;
+    sel.value = wantIdx >= 0 ? String(wantIdx) : (defIdx >= 0 ? String(defIdx) : '');
+    log('轨道选择器已设置:', _tracks.length, '条轨道(含ASR), 选中=', wantIdx >= 0 ? `${wantIdx}(手选恢复)` : (defIdx >= 0 ? defIdx : '无(未启用)'));
   }
   row.style.display = 'flex';
 
@@ -308,10 +311,18 @@ export async function onTrackSelect(idx, opts = {}) {
     // 用户/系统切轨 = 自动链路停止（与常规轨同口径，不与自动链抢）
     clearTimeout(setTracks._retryTimer);
     setAutoChainActive(false);
+    // 递增选轨令牌作废飞行中的常规轨下载：常规分支的 _trackFetchFn 带空结果重试
+    //   （1.5s/4s，最长 6s+），若 OCR 切轨后其才完成，会无条件 updateSubtitles 覆盖
+    //   OCR 轨显示 → "下拉=OCR 轨、面板=常规字幕"失同步 → 用户再点 📷 时
+    //   isOCRTrackSelected() 误报 true，OCR 段被 appendASRSubtitle 插入常规字幕
+    //   列表（20261029 用户报告的"点了 OCR 没切轨反而插入字幕"主根因）。
+    //   令牌不匹配后常规分支在重试间隙/完成处自行 return，不再覆盖。
+    if (!onTrackSelect._selToken) onTrackSelect._selToken = 0;
+    ++onTrackSelect._selToken;
     const subs = await loadOCRStore(makeVideoKey());
     if (subs.length > 0) {
       log('选择 OCR 轨道:', subs.length, '段截帧识别结果');
-      await updateSubtitles(subs);
+      await updateSubtitles(subs, { force: true });  // force：绕过门面 OCR 轨守卫（自调用全量上屏）
     } else {
       if (panel) showNoSubtitle();
       log('OCR 轨道为空（点 📷 截帧识别积累）');
@@ -346,7 +357,12 @@ export async function onTrackSelect(idx, opts = {}) {
     let subs = null;
     for (let attempt = 0; attempt <= delays.length; attempt++) {
       subs = await _trackFetchFn(trk);
-      if (subs && subs.length > 0) break;
+      if (subs && subs.length > 0) {
+        // 下载完成后再验令牌：OCR/其他轨切换可能发生在下载飞行中（OCR 识别 2-8s
+        //   与本下载并发），过期结果不得覆盖新轨面板——与重试间隙检查同口径闭环。
+        if (selToken !== onTrackSelect._selToken) { log('轨道下载完成但已换轨, 作废', trk.languageCode); return; }
+        break;
+      }
       if (selToken !== onTrackSelect._selToken) { log('轨道重试作废(已换轨)', trk.languageCode); return; }
       if (attempt < delays.length) {
         log('轨道下载为空, 重试', attempt + 1, '/', delays.length, ':', trk.languageCode);

@@ -11,8 +11,8 @@ GET /api/asr/jobs/<id>?after=N 增量轮询（第398次，plan-backend 阶段三
 - GET ?after=N → 任务快照 + segments（只含第 N 段之后的新增段，带 start/end
   时间戳）+ segments_total 供对齐游标 + progress{download,transcribe}。
   status=failed 时带 error；任务不存在 404。
-- 引擎固定 faster-whisper（时间戳 + 生成器增量，见 core/asr_job 模块注释），
-  故不收 engine 参数。
+- 引擎由后端配置决定（2026-10-29 统一 transcribe.cpp，卡片驱动，见
+  core/asr_job 模块注释），故不收 engine 参数。
 """
 
 import hashlib

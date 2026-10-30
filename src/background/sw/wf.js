@@ -1,19 +1,26 @@
 // =============================================================================
-// SW 词频数据（VocabFreq）
+// SW 词频数据（VocabFreq 三档）
 // 职责：多源中转拉取（每源 files.json bytes+SHA-256 自校验）、meta.json 词数基准、
-//   在途去重 + 30s 结果缓存、7天 alarms 源更新轮询（checkWfUpdates）。
-// 白名单：文件名限 data/small_xx(yy).msgpack.gz（VocabFreq 111 语，扩展暴露 110 语），
-//   防借道 SSRF。
+//   在途去重 + 30s 结果缓存、7天 alarms 源更新轮询（checkWfUpdates）、
+//   语言列表加载（WF_LANGS，自 README.md 语言表解析三档列表）。
+// 三档（2026-10-29 用户裁定，数据源升级 vocabradar/VocabFreq 三档数据集）：
+//   data_small 43 语（wordfreq 3.0.2）/ data_middle 347 语（Wikipedia top-100k）/
+//   data_large 1000 语（Unicode UniLex）；文件布局 data_<tier>/<tier>_<码>.msgpack.gz。
+//   档位单键 storage.langListTier（默认 small）同时决定两语言下拉列表与词频文件档位。
+//   语言列表"只记住小档，其他靠加载"：small 档 43 语内置（src/lib/langlists.js 生成），
+//   middle/large 档运行时经 WF_LANGS 拉数据集 README.md 解析三段 GENERATED LANGUAGE
+//   TABLE（码=第 1 列、自称名=第 3 列）。
+// 白名单：文件名限 data_(small|middle|large)/<tier>_<码>.msgpack.gz（目录与档位前缀
+//   反向引用一致；码限 [A-Za-z0-9-]，含 be-tarask/ctd-Latn 等 BCP47 变体），防借道 SSRF。
 // 源沿革（2026-10-26）：vocabradar/wordfreq（42 语，wordfreq 3.0.2 派生，600 cB 桶）→
-//   vocabradar/VocabFreq（自建管线 FineWeb2-HQ+/UltraFineWeb-L3/Wikipedia，111 语，
-//   700 cB 桶，header 多 lang/sources 字段）。文件布局/cBpack 编码/files.json 结构
-//   不变，解码端（word-loader.js）零改动；meta.json 仅 generatedAt→generated_at
-//   （本文件未用该字段），languages[<码>].kept 词数基准仍在。
+//   vocabradar/VocabFreq（111 语，700 cB 桶）→ 三档数据集（2026-10-29，本版）。
+//   meta.json 结构（三档版）tiers.data_<tier>.languages[<码>].kept（嵌套三档，
+//   取代旧 languages[<码>] 顶层）。
 // 源链（2026-10-27 用户裁定"数据源双路，首先hf[mirror]，其次登录后可以从网站拉取
 //   更多" + "哪个源出来的用哪个源的校验"）：镜像 → 站点（登录才启用）→ HF 直连。
-//   **源自洽**：files.json 清单 / meta.json 词数基准 / 数据文件 / 校验全部取自
-//   同一源——文件与其清单同源比对，站点清单可含 HF 没有的文件（"更多"的载体），
-//   更新对账亦按安装来源（wfInstalled[lang].src）回同源清单比对。契约见
+//   **源自洽**：files.json 清单 / meta.json 词数基准 / README.md 语言列表 / 数据文件 /
+//   校验全部取自同一源——文件与其清单同源比对，站点清单可含 HF 没有的文件（"更多"
+//   的载体），更新对账亦按安装来源（wfInstalled[lang].src）回同源清单比对。契约见
 //   docs/桥接网站.md §九。
 // =============================================================================
 import { _ts, log } from './log.js';
@@ -23,19 +30,22 @@ import { abToB64, fetchWithTimeout } from './util.js';
 import { getValidAccessToken, siteUrl } from './auth.js';
 
 // === 词频数据多源中转 ===
-// 背景：VocabFreq 111 语 small_*.msgpack.gz 不随包，word-loader.js loadWordfreq 经本
-//   消息请求，SW 代理 fetch（host_permissions <all_urls>，不受页面 CSP 限制）并直传
-//   ArrayBuffer（base64 分块编码回传，abToB64）。
-// 安全：文件名白名单——语言码均 2-3 位小写字母，正则限 data/small_xx(yy).msgpack.gz；
+// 背景：VocabFreq 三档 data_<tier>/<tier>_<码>.msgpack.gz 不随包，word-loader.js
+//   loadWordfreq 经本消息请求，SW 代理 fetch（host_permissions <all_urls>，不受页面
+//   CSP 限制）并直传 ArrayBuffer（base64 分块编码回传，abToB64）。
+// 安全：文件名白名单——正则限 data_(small|middle|large)/<tier>_<码>.msgpack.gz，反向
+//   引用 \1 保证目录与档位前缀一致；码限字母开头 [A-Za-z0-9-]（ctd-Latn/be-tarask 等
+//   变体）；
 //   域限 hf-mirror.com / huggingface.co / 站点鉴权端点（siteUrl）。即使宿主页面伪造
 //   消息，也只能拉到该数据集公开清单内的文件（防借道 SSRF）。
 // 校验（用户批复"files.json SHA-256 校验"）：SW 恒为 secure context——http 页面的
 //   content script 无 crypto.subtle，故 SHA-256 在 SW 端做：按源拉清单 → 找 entry →
 //   bytes + sha256 双比对，不匹配即弃包试下一源，杜绝截断/篡改包入词典。
 const WF_BASE = 'datasets/vocabradar/VocabFreq/resolve/main/';
-// 正则加捕获组提取语言码——handleWfFetch 拿它查 meta.json 的
-//   languages[lang].kept 词数基准（用户裁定：词数基准从远程 meta 拉取，扩展不写死）。
-const WF_FILE_RE = /^data\/small_([a-z]{2,3})\.msgpack\.gz$/;
+// 正则捕获组：1=档位、2=语言码——handleWfFetch 拿它查 meta.json 的
+//   tiers.data_<tier>.languages[码].kept 词数基准（用户裁定：词数基准从远程 meta
+//   拉取，扩展不写死）。
+const WF_FILE_RE = /^data_(small|middle|large)\/\1_([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\.msgpack\.gz$/;
 // 源链（用户裁定 2026-10-27"首先hf[mirror]" + "其次登录后可以从网站拉取更多"）：
 //   ①hf-mirror（匿名主源，国内可达稳定；huggingface.co 直连常不可达——实测 HTTP 000
 //   超时——殿后）②站点登录源（仅已连接账号启用）③HF 直连。
@@ -49,9 +59,9 @@ const WF_FILE_SOURCES = [
   { key: 'hf', base: WF_HF_BASE },
 ];
 // 站点登录源端点（契约 docs/桥接网站.md §九）：GET {site}/api/data/dict/v1/freq/{path}，
-//   path ∈ {files.json, meta.json, data/small_xx.msgpack.gz}（HF 数据集相对路径直映，
-//   站点为完整数据集镜像、可含 HF 没有的文件），Bearer=Supabase access_token
-//   （对齐方案 L1"登录即可不扣分"）。
+//   path ∈ {files.json, meta.json, README.md, data_<tier>/<tier>_<码>.msgpack.gz}
+//   （HF 数据集相对路径直映，站点为完整数据集镜像、可含 HF 没有的文件），
+//   Bearer=Supabase access_token（对齐方案 L1"登录即可不扣分"）。
 const WF_SITE_API = '/api/data/dict/v1/freq/';
 
 // === files.json / meta.json 逐源缓存 ===
@@ -85,9 +95,9 @@ function getWfFilesJsonFor(src, base, init) {
 
 // meta.json 词数基准（用户裁定："从远程的meta拉取的词数才是正确的，
 //   校验词数和sha256不都是一下子，先校验sha256算文件，再读取后校验词数"）。
-//   meta.json 在数据集根（不在 files.json 清单内），结构（VocabFreq v7 起）
-//   { dataset, version, generated_at, selection, sources_note,
-//     languages: { <lang>: { kept, coverage, sources, text_bytes, tokens_total } } }，
+//   meta.json 在数据集根，结构（三档版，tiers 键嵌套三档）
+//   { dataset, version, generated_at, ...,
+//     tiers: { data_<tier>: { languages: { <lang>: { kept, coverage, ... } } } } }，
 //   kept = 入表词数（随库演进，不写死校验）。逐源拉取+失败不缓存，
 //   与 getWfFilesJsonFor 同款模式；**与文件同源**（源自洽）。
 function getWfMetaFor(src, base, init) {
@@ -99,7 +109,7 @@ function getWfMetaFor(src, base, init) {
           Object.assign({ credentials: 'omit', cache: 'no-store' }, init), 10000);
         if (!res.ok) return null;
         const j = await res.json();
-        return (j && j.languages && typeof j.languages === 'object') ? j : null;
+        return (j && j.tiers && typeof j.tiers === 'object') ? j : null;
       } catch (_) { return null; }
     })().then((j) => {
       if (!j) _wfMetaCache.delete(src.key); // 失败不缓存，允许下次重试
@@ -211,9 +221,10 @@ async function handleWfFetch(file) {
         //   meta 不可得只告警不阻塞（sha256 已保文件完整性），kept 不匹配才由页面端弃包。
         let kept;
         const langM = WF_FILE_RE.exec(file);
-        if (langM && langM[1]) {
+        if (langM) {
           const meta = await getWfMetaFor(src, base, init);
-          const rec = meta && meta.languages && meta.languages[langM[1]];
+          const tierRec = meta && meta.tiers && meta.tiers['data_' + langM[1]];
+          const rec = tierRec && tierRec.languages && tierRec.languages[langM[2]];
           if (rec && Number.isFinite(rec.kept)) {
             kept = rec.kept;
           } else {
@@ -229,20 +240,122 @@ async function handleWfFetch(file) {
   }
 }
 
+// === 语言列表加载（用户裁定 2026-10-29"只记住小档，其他靠加载"）===
+// small 档 43 语内置（src/lib/langlists.js 生成，同步可用）；middle/large 档运行时
+//   经 WF_LANGS 消息拉数据集 README.md（在 files.json 清单内，bytes+sha256 同源校验，
+//   与数据文件同款校验链）解析三段 <!-- GENERATED LANGUAGE TABLE:data_<tier> -->：
+//   码=第 1 列、自称名=第 3 列，跳过表头/分隔行——与 scripts/gen-langlists.mjs 同款
+//   解析规则。一次拉取全解析三档返回（README 是数据集级元数据，切档无需重拉）；
+//   成功 promise 常驻（与 files.json 缓存同口径），失败删键允许重试。任一段解析为空
+//   视为 README 结构变化，如实报错不遮蔽。
+const WF_LANGS_SECTION_RE = /<!-- BEGIN GENERATED LANGUAGE TABLE:(data_[a-z]+) -->([\s\S]*?)<!-- END GENERATED LANGUAGE TABLE:\1 -->/g;
+const WF_LANGS_ROW_RE = /^\|\s*([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\s*\|[^|]*\|\s*(.*?)\s*\|/;
+
+function parseWfLangTables(md) {
+  const tiers = {};
+  for (const m of md.matchAll(WF_LANGS_SECTION_RE)) {
+    const tier = m[1].replace(/^data_/, '');
+    const langs = {};
+    for (const line of m[2].split('\n')) {
+      const t = WF_LANGS_ROW_RE.exec(line);
+      if (!t || t[1] === 'code' || /^-+$/.test(t[1])) continue; // 表头/分隔行
+      langs[t[1]] = t[2];
+    }
+    tiers[tier] = langs;
+  }
+  // 三段齐且每段非空才算解析成功（缺段/空段=README 结构变了，报错走下一源）
+  return (tiers.small && tiers.middle && tiers.large
+    && Object.keys(tiers.small).length
+    && Object.keys(tiers.middle).length
+    && Object.keys(tiers.large).length) ? tiers : null;
+}
+
+async function handleWfLangs() {
+  const srcErrs = []; // 逐源失败原因收集（与 handleWfFetch 同款口径）
+  for (const src of WF_FILE_SOURCES) {
+    let base;
+    let init = { credentials: 'omit' };
+    if (src.site) {
+      const token = await getValidAccessToken().catch(() => null);
+      if (!token) continue;
+      base = siteUrl() + WF_SITE_API;
+      init.headers = { Authorization: 'Bearer ' + token };
+    } else {
+      base = src.base;
+    }
+    try {
+      const manifest = await getWfFilesJsonFor(src, base, init);
+      if (!manifest) {
+        srcErrs.push(base + 'files.json -> unavailable');
+        continue;
+      }
+      const entry = manifest.files.find((f) => f.file === 'README.md');
+      if (!entry || !entry.sha256) {
+        srcErrs.push(base + ' -> no README.md entry in files.json');
+        continue;
+      }
+      const res = await fetchWithTimeout(base + 'README.md', init, 15000);
+      if (!res.ok) {
+        srcErrs.push(base + 'README.md -> HTTP ' + res.status);
+        continue;
+      }
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength === 0) {
+        srcErrs.push(base + 'README.md -> empty response');
+        continue;
+      }
+      if (entry.bytes && buf.byteLength !== entry.bytes) {
+        srcErrs.push(base + 'README.md -> bytes mismatch ' + buf.byteLength + '≠' + entry.bytes);
+        continue;
+      }
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      const hex = Array.prototype.map.call(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      if (hex !== String(entry.sha256).toLowerCase()) {
+        srcErrs.push(base + 'README.md -> sha256 mismatch');
+        continue;
+      }
+      const tiers = parseWfLangTables(new TextDecoder('utf-8').decode(buf));
+      if (!tiers) {
+        srcErrs.push(base + 'README.md -> language tables parse failed');
+        continue;
+      }
+      log('[VocabRadar][sw][' + _ts() + '] wfLangs ← ' + base.slice(8, 34) + ' small:' + Object.keys(tiers.small).length + ' middle:' + Object.keys(tiers.middle).length + ' large:' + Object.keys(tiers.large).length + '（sha256 校验通过，源 ' + src.key + '）');
+      return { ok: true, tiers, src: src.key };
+    } catch (e) { srcErrs.push(base + 'README.md -> ' + String((e && e.message) || e)); }
+  }
+  return { ok: false, error: 'wfLangs all sources failed: ' + srcErrs.join(' | ') };
+}
+
+let _wfLangsP = null; // 成功常驻单例（README 数据集级元数据）；失败清空允许重试
+export function wfLangsMemoized() {
+  if (!_wfLangsP) {
+    _wfLangsP = handleWfLangs().then((r) => {
+      if (!r || !r.ok) _wfLangsP = null;
+      return r;
+    }, (e) => {
+      _wfLangsP = null;
+      return { ok: false, error: String((e && e.message) || e) };
+    });
+  }
+  return _wfLangsP;
+}
+
 // === wordfreq 源更新轮询（用户批复"主动轮询 files.json 检测更新并自动重建，以后
 //   可能支持语言更多"）===
 // 机制：chrome.alarms 每 7天（onInstalled/onStartup 创建；onStartup 另行兜底先跑一次；
 //   用户裁定 24h→7天"万一有错能补救"）
-//   触发 checkWfUpdates：逐语言按**安装来源**（wfInstalled[lang].src，本版起随装载
-//   写入；旧基线无该字段按镜像对账——主源口径，一轮重建后即带 src）取同源
-//   files.json 比对 sha256，差异写 storage.wfUpdates[lang]。页面侧 projection.js
-//   _loadDict 入口（60s 内存节流）检查 wfUpdates → clearByLang 清库 + 失效单例 →
-//   正常重建路径自然重拉新数据。
+//   触发 checkWfUpdates：逐语言按**安装来源**（wfInstalled[lang].src，随装载写入）
+//   取同源 files.json 比对基线 sha256（基线 file 路径随装载写入 wfInstalled[lang].file；
+//   2026-10-29 三档升级前旧基线无 file 字段、指向已废弃的 data/small_xx 布局无从
+//   对账 → 直接写 wfUpdates[lang] 标记迁移），差异写 storage.wfUpdates[lang]。页面侧
+//   projection.js _loadDict 入口（60s 内存节流）检查 wfUpdates → clearByLang 清库 + 失效单例 →
+//   正常重建路径自然重拉新数据（loadWordfreq 按当前档位新路径重拉，成功后写回新基线
+//   含 file 并删 wfUpdates 键，迁移闭环）。
 //   跨源比对被有意避免：站点与 HF 清单各自演进（站点可发布"更多"文件），拿 A 源
 //   清单查 B 源基线会假报更新。来源清单不可得（站点未登录/网络失败/清单下架）→
 //   该语本轮跳过不动基线，如实日志。
-//   新增语言无需改此处：轮询按 wfInstalled 实际键遍历，file 名由 WF_FILE_RE 白名单
-//   通配（data/small_xx(yy).msgpack.gz），自动覆盖未来语言。
+//   新增语言无需改此处：轮询按 wfInstalled 实际键遍历，file 名取基线记录（白名单由
+//   WF_FILE_RE 通配 data_<tier>/<tier>_<码>.msgpack.gz），自动覆盖三档与未来语言。
 // alarm 创建不放 SW 模块顶层——每次消息唤醒顶层重跑会同名重置计时，alarm 永远
 //   不触发；只放 onInstalled/onStartup（浏览器级时机）。
 export const WF_UPDATE_ALARM = 'wf-update-check';
@@ -274,8 +387,18 @@ export async function checkWfUpdates() {
         log('[VocabRadar][sw][' + _ts() + '] checkWfUpdates: ' + src.key + ' files.json 不可用，' + lang + ' 本轮跳过');
         continue;
       }
-      const entry = manifest.files.find((f) => f.file === 'data/small_' + lang + '.msgpack.gz');
-      if (!entry || !entry.sha256) continue; // 清单无该语言（未发布/已下架）→ 不动基线
+      // 旧基线迁移（2026-10-29 三档升级）：旧 wfInstalled[lang] 无 file 字段（指向已
+      //   废弃的 data/small_xx 布局，无从对账）→ 直接写 wfUpdates[lang] 标记，页面侧
+      //   projection.js 入口检查触发 clearByLang 重建，loadWordfreq 按当前档位新路径
+      //   重拉并写回新基线（含 file），迁移闭环（word-loader.js 成功后删 wfUpdates 键）。
+      const wfFile = base.file;
+      if (!wfFile) {
+        updates[lang] = { migrate: true, detectedAt: Date.now() };
+        log('[VocabRadar][sw][' + _ts() + '] checkWfUpdates: ' + lang + ' 旧基线（无 file 字段）→ 标记迁移重建');
+        continue;
+      }
+      const entry = manifest.files.find((f) => f.file === wfFile);
+      if (!entry || !entry.sha256) continue; // 清单无该文件（未发布/已下架）→ 不动基线
       if (String(entry.sha256).toLowerCase() !== String(base.sha256 || '').toLowerCase()) {
         updates[lang] = { sha256: entry.sha256, bytes: entry.bytes || 0, detectedAt: Date.now() };
         log('[VocabRadar][sw][' + _ts() + '] checkWfUpdates: ' + lang + ' 源有更新（' + String(base.sha256 || '').slice(0, 8) + '… → ' + String(entry.sha256).slice(0, 8) + '…，源 ' + src.key + '）');

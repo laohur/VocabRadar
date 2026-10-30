@@ -1,9 +1,13 @@
-"""模型卡片 CRUD 共用件：llm（api/llm.py）与 translate_llm（api/translate.py）同构。
+"""模型卡片 CRUD 共用件：llm（api/llm.py）、translate_llm（api/translate.py）
+与 asr（api/asr.py）同构。
 
 卡片语义：
 - name = 唯一 ID，选择指针存卡片名：llm.model；translate_llm 同时写路由段
-  translate.model（管理页翻译下拉）与实例段 translate_llm.model（实例按卡启动）。
+  translate.model（管理页翻译下拉）与实例段 translate_llm.model（实例按卡启动）；
+  asr.model（transcribe.cpp 当前卡）。
 - command = llama-server 启动命令（权威，其中 -hf 驱动模型自动下载）。
+  asr 卡无 command：字段校验与补全走 core/asr_tc.normalize_card
+  （family/gguf/hf_repo/vad/vad_params/max_window_sec/diarize）。
 - **内置卡只读**（名字命中 config.DEFAULTS 该段出厂卡）：PUT/DELETE 返回 409
   builtin_card，前端引导「另存为新卡片」（POST）——出厂卡不被用户改动遮蔽，
   改动以新卡留存，新卡可改可删。
@@ -12,6 +16,7 @@
 """
 
 import config
+from core import asr_tc
 from flask import current_app, jsonify
 
 # 除 name/command 外可编辑的字符串字段（translate_prompt 仅翻译卡有，留空即不写）
@@ -37,13 +42,25 @@ def builtin_names(section):
 
 def _pointer_refs(section):
     """选择指针所在的配置段：llm 自身；translate_llm 同时写路由段 translate。"""
-    return ("llm",) if section == "llm" else ("translate", "translate_llm")
+    if section == "llm":
+        return ("llm",)
+    if section == "asr":
+        return ("asr",)
+    return ("translate", "translate_llm")
 
 
-def normalize_card(body):
-    """校验并规范化卡片；合法返回 (card, None)，否则 (None, 错误码)。"""
+def normalize_card(body, section="llm"):
+    """校验并规范化卡片；合法返回 (card, None)，否则 (None, 错误码/说明)。
+
+    asr 卡（transcribe.cpp）无 command：交 core/asr_tc.normalize_card 校验
+    补全（ValueError 原文透出，不静默）。"""
     if not isinstance(body, dict):
         return None, "bad_body"
+    if section == "asr":
+        try:
+            return asr_tc.normalize_card(body), None
+        except ValueError as e:
+            return None, str(e)
     name = str(body.get("name") or "").strip()
     command = str(body.get("command") or "").strip()
     if not name or not command:
@@ -128,7 +145,7 @@ def download(section, engine_key, name):
 
 def add(section, body):
     """POST：新增卡片（内置卡的「另存为新卡」与「新增卡片」同走此口）。"""
-    card, err = normalize_card(body)
+    card, err = normalize_card(body, section)
     if err:
         return jsonify({"ok": False, "error": err}), 400
     cards = get_cards(section)
@@ -143,7 +160,7 @@ def update(section, name, body):
     """PUT：修改卡片；内置卡 409 builtin_card（请另存为新卡）。"""
     if name in builtin_names(section):
         return jsonify({"ok": False, "error": "builtin_card"}), 409
-    card, err = normalize_card(body)
+    card, err = normalize_card(body, section)
     if err:
         return jsonify({"ok": False, "error": err}), 400
     cards = get_cards(section)

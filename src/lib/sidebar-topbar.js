@@ -5,11 +5,18 @@
 // 两形态顶行从此不可能长歪。
 //
 // 顶行结构（统称"侧栏"，内容照旧）：
-//   [◎ VocabRadar] ······ [切换形态][🌐][⋯][◀][✕(仅文本)]
+//   [◎ VocabRadar] ······ [切换形态][🌐][⋯][◀]
 //   - 左端 ◎ 为小图标（brandIconSVG），SVG 本体存 data/radar.svg，构建期注入
 //     （本文件只留 __RADAR_SVG__ 占位符）
 //   - 切换形态：视频形态显示 📄（切去文本），文本形态显示 🎬（切回视频）
 //   - 折叠态约定：视频侧栏折叠=仅剩本顶行；文本侧栏折叠=悬浮球
+//   - 顶行不再放独立 ✕（2026-10-27 用户"文本侧栏顶行多个关闭按钮"）：
+//     ◀ 折叠是顶行唯一常驻出口，彻底关闭统一走 ⋯ 菜单「关闭」项。
+//
+// 尺寸口径（2026-10-27 用户"侧栏松垮垮、按钮大小夸张"）：对齐文本侧栏定稿
+//   空隙规格（左右≈4px、上下≈2px）——顶行 padding 4px 8px、按钮间隙 4px、
+//   图标按钮 24px 见方（padding 2px 6px / 14px 字号），整行约 32px 高，
+//   与浏览器侧面板/VS Code 紧凑工具行同档。
 //
 // 样式以 <style> 注入（ensureTopbarCss，幂等），选择器同时覆盖两个根：
 //   #beaver-sidebar（视频）与 #beaver-web-sidebar（文本）
@@ -42,11 +49,10 @@ export function brandIconSVG() {
 /**
  * 构建顶行 HTML。
  * 通过 ids 映射保留各侧栏既有元素 id——事件绑定代码零改动。
- * @param {{form:'video'|'text', title?:string, ids?:Object<string,string>, showClose?:boolean}} opts
+ * @param {{form:'video'|'text', title?:string, ids?:Object<string,string>, titles?:Object<string,string>}} opts
  *   form:       当前形态（决定切换形态按钮图标指向另一形态）
  *   title:      标题文本（默认 VocabRadar；左侧小图标由本文件统一加，调用方不必传）
- *   ids:        {form,lang,settings,collapse,close} 元素 id 覆盖（缺省用通用 id）
- *   showClose:  是否显示 ✕ 快捷关闭（文本侧栏 true，视频侧栏走 ⋯ 内关闭项）
+ *   ids:        {form,lang,settings,collapse} 元素 id 覆盖（缺省用通用 id）
  * @returns {string} HTML 字符串
  */
 export function buildTopbarHTML(opts) {
@@ -54,15 +60,13 @@ export function buildTopbarHTML(opts) {
   const title = (opts && opts.title) || 'VocabRadar';
   const ids = (opts && opts.ids) || {};
   const idOf = (key, dflt) => (ids[key] || dflt);
-  const showClose = !!(opts && opts.showClose);
   // 标题文案可由调用方按界面语言传入（缺省英文兜底；data-i18n-title 供有
   // applyI18n 的侧栏（视频）在语言切换时自动刷新）
   const tt = (opts && opts.titles) || {};
   const T = {
     form: tt.form || (form === 'video' ? 'Text Sidebar' : 'Video Sidebar'),
     settings: tt.settings || 'Settings',
-    collapse: tt.collapse || 'Collapse',
-    close: tt.close || 'Close'
+    collapse: tt.collapse || 'Collapse'
   };
   // 切换形态按钮：图标指向"另一个形态"
   const formBtnId = form === 'video'
@@ -81,7 +85,6 @@ export function buildTopbarHTML(opts) {
         <button class="beaver-lang-btn" id="${idOf('lang', form === 'video' ? 'beaver-lang-btn' : 'beaver-web-lang-btn')}" title="🌐">🌐</button>
         <button class="beaver-settings-btn"${settingsAttr} data-i18n-title="btn.settings" title="${T.settings}">⋯</button>
         <button class="beaver-collapse-btn" id="${idOf('collapse', form === 'video' ? 'beaver-sidebar-collapse' : 'beaver-web-collapse-btn')}" title="${T.collapse}">◀</button>
-        ${showClose ? `<button class="beaver-close-btn" id="${idOf('close', 'beaver-web-close-btn')}" data-i18n-title="ws.close" title="${T.close}">✕</button>` : ''}
       </div>
     </div>`;
 }
@@ -105,10 +108,10 @@ export function ensureTopbarCss() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
+  padding: 4px 8px;
   background: var(--beaver-bg-soft, #f5f8f3);
   flex-shrink: 0;
-  gap: 8px;
+  gap: 4px;
 }
 /* 产品名：1.34em/700 + 主色深绿——原 1.15em/600 棕色 #6d4c41 在浅绿顶栏底上
    对比度弱、字号不够（用户反馈"文本侧栏顶部的产品名不明显"）。
@@ -138,8 +141,8 @@ export function ensureTopbarCss() {
 /* 品牌小图标：不参与压缩（flex-shrink:0），描边用 currentColor 随标题色 */
 #beaver-sidebar .beaver-title .beaver-brand-icon,
 #beaver-web-sidebar .beaver-title .beaver-brand-icon {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
   display: block;
   color: inherit;
@@ -148,26 +151,27 @@ export function ensureTopbarCss() {
 #beaver-web-sidebar .beaver-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
+/* 图标按钮 24px 见方（紧凑档：浏览器侧面板/VS Code 工具行同规格）——
+ * 旧 4px 10px + min-width 30px 使纯图标按钮又宽又高（用户"按钮大小夸张"） */
 #beaver-sidebar .beaver-form-btn,
 #beaver-sidebar .beaver-lang-btn,
 #beaver-sidebar .beaver-settings-btn,
 #beaver-sidebar .beaver-collapse-btn,
-#beaver-sidebar .beaver-close-btn,
 #beaver-web-sidebar .beaver-form-btn,
 #beaver-web-sidebar .beaver-lang-btn,
 #beaver-web-sidebar .beaver-settings-btn,
-#beaver-web-sidebar .beaver-collapse-btn,
-#beaver-web-sidebar .beaver-close-btn {
+#beaver-web-sidebar .beaver-collapse-btn {
   background: var(--beaver-btn-bg, #eff3ec);
   border: none;
-  border-radius: var(--beaver-radius-sm, 8px);
-  padding: 4px 10px;
-  min-width: 30px;
-  font-size: 15px;
-  line-height: 1.4;
+  border-radius: 6px;
+  padding: 2px 6px;
+  min-width: 24px;
+  min-height: 24px;
+  font-size: 14px;
+  line-height: 1.3;
   color: var(--beaver-text-soft, #424942);
   cursor: pointer;
   box-shadow: var(--beaver-shadow-1, 0 1px 2px rgba(26,31,26,.10));
@@ -177,12 +181,10 @@ export function ensureTopbarCss() {
 #beaver-sidebar .beaver-lang-btn:hover,
 #beaver-sidebar .beaver-settings-btn:hover,
 #beaver-sidebar .beaver-collapse-btn:hover,
-#beaver-sidebar .beaver-close-btn:hover,
 #beaver-web-sidebar .beaver-form-btn:hover,
 #beaver-web-sidebar .beaver-lang-btn:hover,
 #beaver-web-sidebar .beaver-settings-btn:hover,
-#beaver-web-sidebar .beaver-collapse-btn:hover,
-#beaver-web-sidebar .beaver-close-btn:hover {
+#beaver-web-sidebar .beaver-collapse-btn:hover {
   background: var(--beaver-btn-bg-hover, #e9eee7);
   color: var(--beaver-text, #1a1f1a);
 }

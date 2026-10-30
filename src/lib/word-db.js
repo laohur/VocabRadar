@@ -40,3 +40,7 @@ export {
   ensureTransPackFor, // 第561次：站点 CDN 翻译包确保（装载链 fire-and-forget）
   relatedWords // 第561次：相关词汇查询（WordEmbedding 近邻，卡片异步渲染用）
 } from './word-db/sw-channel.js';
+// 第570次：句翻译缓存原语（s_sent 哑 KV，SW 侧管理方 sw/translate.js handleSentTrans* 消费）
+export {
+  idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweep
+} from './word-db/db-ops.js';

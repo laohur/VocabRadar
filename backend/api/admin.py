@@ -24,13 +24,11 @@ def _engine_intent(name, engine):
         model = str((card or {}).get("name") or cfg.get("model") or "(未选卡)")
         return f"卡片 {model} · llama-server :{cfg.get('port', 7788)} · {mode}"
     if name == "asr":
-        eng = cfg.get("engine", "faster-whisper")
-        tier_key = {"faster-whisper": "whisper_model", "qwen3-asr": "qwen3_size",
-                    "moss": "moss_quant", "whisper-cpp": "wcpp_quant"}.get(eng)
-        bits = [f"{eng} {cfg.get(tier_key)}" if tier_key else eng]
-        bits.append(f"device={cfg.get('whisper_device') or 'auto'}")
-        if cfg.get("whisper_compute_type"):
-            bits.append(str(cfg["whisper_compute_type"]))
+        # 2026-10-29 统一 transcribe.cpp（卡片驱动，见 core/asr_tc）
+        card = getattr(engine, "card", None)
+        bits = [f"卡片 {str((card or {}).get('name') or '(未选卡)')} · transcribe-cpp"]
+        if card and card.get("vad"):
+            bits.append(f"vad={card['vad']}")
         bits.append(mode)
         return " · ".join(bits)
     if name == "ocr":
@@ -47,11 +45,13 @@ def _engine_loaded_desc(name, engine):
     if name in ("llm", "translate_llm"):
         return f"卡片 {st.get('model') or '(未知)'} · llama-server :{st.get('port')} · {mode}"
     if name == "asr":
-        bits = [str(st.get("model") or st.get("loaded_engine") or st.get("engine") or "?")]
-        if st.get("device_effective"):
-            bits.append(f"device={st['device_effective']}")
-        if st.get("device_note"):
-            bits.append(f"回落 CPU：{st['device_note']}")
+        # 2026-10-29 统一 transcribe.cpp：状态无 device_effective/device_note
+        # （backend 由 transcribe-cpp-native 自选后端，devices 枚举透出）
+        bits = [f"卡片 {st.get('model') or '?'} · transcribe-cpp"]
+        if st.get("loaded_card") and st.get("loaded_card") != st.get("model"):
+            bits.append(f"已加载={st['loaded_card']}（换卡后待重载）")
+        if (st.get("gpu") or {}).get("available"):
+            bits.append("GPU 后端可用")
         bits.append(str(mode))
         return " · ".join(bits)
     if name == "ocr":

@@ -7,10 +7,6 @@
 1. 检查 Python >= 3.10（不内置 Python；脚本能跑即有解释器，环境用户自备不代管）
 2. 用当前 Python 环境装依赖（已满足时 pip 自动跳过）；ffmpeg 执行器由
    static-ffmpeg 提供（第514次替代 imageio-ffmpeg，系统 PATH 缺失时运行时按需下载）
-2b. whisper GPU 支持（可选，第558次）：检测到 NVIDIA GPU 才询问 y/N（--whisper-gpu
-   yes|no 可跳过询问）；装 = pip 装 cuBLAS 12 运行库（Windows 下 cuDNN 9 已随
-   ctranslate2 wheel 自带，仅 Linux 需另装 cudnn 包）。不装 whisper 走 CPU，
-   管理界面 ASR 页不出现 GPU 设定卡
 3. 按 backend/scripts/manifest.json 下载 llama.cpp 预编译包到 backend/bin/
    （已存在跳过 → 支持离线手动放置）
 4. 健康自检（llama-server --version），写安装状态到 backend/.installed.json
@@ -160,16 +156,15 @@ def step0_check_state():
     st = load_state()
     if not st:
         return
-    gpu = "已装" if st.get("whisper_gpu") else "未装"
     if st.get("python") == sys.executable:
-        info(f"上次安装：{st.get('installed_at', '?')}（Python {st.get('python_version', '?')}，"
-             f"whisper GPU 支持{gpu}），继续幂等检查（依赖已满足时 pip 秒过）。")
+        info(f"上次安装：{st.get('installed_at', '?')}（Python {st.get('python_version', '?')}），"
+             f"继续幂等检查（依赖已满足时 pip 秒过）。")
     else:
         info(f"检测到解释器变更（{st.get('python')} → {sys.executable}），按当前环境重新安装依赖。")
 
 
 def record_state():
-    """写安装状态：环境（解释器/版本）+ whisper GPU 支持 + 完成时间，
+    """写安装状态：环境（解释器/版本）+ 完成时间，
     供下次运行的 step0 展示参考。"""
     try:
         with open(STATE_PATH, "w", encoding="utf-8") as f:
@@ -178,7 +173,6 @@ def record_state():
                 "installed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "python": sys.executable,
                 "python_version": sys.version.split()[0],
-                "whisper_gpu": cublas_installed() is not None,
             }, f, ensure_ascii=False, indent=2)
     except OSError as e:
         warn(f"写安装状态失败（不影响使用）：{e}")
@@ -202,84 +196,6 @@ def step2_prepare_env():
                         "-r", str(BACKEND / "requirements.txt")])
     if r.returncode != 0:
         fail("依赖安装失败，请检查网络后重试。")
-
-
-# ===== whisper GPU 支持（可选，第558次） =====
-
-CUBLAS_SIZE_MB = 553  # nvidia-cublas-cu12 wheel 下载体积（2026-10 实测 12.9.2.10）
-
-
-def cublas_installed():
-    """已装 cuBLAS pip 包则返回版本号，未装返回 None（只查元数据不 import）。"""
-    from importlib.metadata import version
-    try:
-        return version("nvidia-cublas-cu12")
-    except Exception:
-        return None
-
-
-def nvidia_gpu_present():
-    """NVIDIA GPU 探测：nvidia-smi 在 PATH 且能报出型号。返回 (bool, 描述)。"""
-    import shutil
-    smi = shutil.which("nvidia-smi")
-    if not smi:
-        return False, ""
-    try:
-        r = subprocess.run([smi, "--query-gpu=name,memory.total", "--format=csv,noheader"],
-                           capture_output=True, text=True, timeout=10)
-        line = (r.stdout or "").strip().splitlines()
-        if line and line[0].strip():
-            return True, line[0].strip()
-    except Exception:
-        pass
-    return False, ""
-
-
-def step2b_whisper_gpu(force=None):
-    """whisper GPU 支持可选安装（第558次用户裁定：可选，装了管理界面才出 GPU 卡）。
-
-    force：None=检测到 NVIDIA GPU 且交互终端才询问 y/N；"yes"=跳过询问直接装；
-    "no"=明确跳过。幂等：cuBLAS 已装即跳过。装机集：Windows 仅 nvidia-cublas-cu12
-    （cuDNN 9 已随 ctranslate2 wheel 自带，2026-10 实机实证：装 cublas 后 CUDA
-    全链路通）；Linux 官方 README 口径 ct2 wheel 不带 cuDNN，另装 cudnn 包。
-    安装失败软处理：不终止安装流程，whisper 回落 CPU。"""
-    ver = cublas_installed()
-    if ver:
-        info(f"whisper GPU 支持：nvidia-cublas-cu12 {ver} 已装，跳过。")
-        return
-    if force == "no":
-        info("whisper GPU 支持：按 --whisper-gpu no 跳过（whisper 走 CPU）。")
-        return
-    has_gpu, desc = nvidia_gpu_present()
-    if not has_gpu:
-        info("whisper GPU 支持：未检测到 NVIDIA GPU/驱动（nvidia-smi），"
-             "跳过（whisper 走 CPU）。")
-        return
-    if force is None:
-        if not (sys.stdin and sys.stdin.isatty()):
-            info("whisper GPU 支持：非交互环境，跳过（需安装请加 --whisper-gpu yes）。")
-            return
-        try:
-            ans = input(f"检测到 NVIDIA GPU（{desc}）。是否安装 whisper GPU 加速支持"
-                        f"（cuBLAS 12 运行库，下载约 {CUBLAS_SIZE_MB}MB）？[y/N] "
-                        ).strip().lower()
-        except (EOFError, OSError):
-            ans = ""
-        if ans not in ("y", "yes"):
-            info("已跳过。之后想装：python backend/scripts/install.py --whisper-gpu yes"
-                 "（装后管理界面 ASR 页出现 GPU 设定卡，设备默认 auto=检测到即用）。")
-            return
-    pkgs = ["nvidia-cublas-cu12"]
-    if not IS_WIN:
-        pkgs.append("nvidia-cudnn-cu12==9.*")  # Linux ct2 wheel 不带 cuDNN（官方口径）
-    info(f"安装 whisper GPU 支持：pip install {' '.join(pkgs)} ...")
-    r = subprocess.run([sys.executable, "-m", "pip", "install", *pkgs])
-    if r.returncode != 0:
-        warn("whisper GPU 支持安装失败（不影响其余功能，whisper 走 CPU）；"
-             "可重跑本脚本重试。")
-        return
-    info("whisper GPU 支持安装完成。管理界面 ASR 页将出现 GPU 设定卡"
-         "（设备默认 auto：检测到 CUDA 即用 GPU，失败自动回落 CPU）。")
 
 
 def load_manifest(soft=False):
@@ -511,10 +427,6 @@ def step5_selfcheck():
         except Exception as e:
             warn(f"llama-server --version 运行失败：{e}")
             ok = False
-    if (ver := cublas_installed()):
-        info(f"whisper GPU 支持：nvidia-cublas-cu12 {ver}（ASR 页 GPU 卡可用，设备 auto）")
-    else:
-        info("whisper GPU 支持：未安装（whisper 走 CPU int8；需要则 --whisper-gpu yes）")
     print()
     if ok:
         info("全部就绪。日常启动：python backend/app.py（自动打开管理界面）；"
@@ -757,9 +669,6 @@ def main(argv=None):
     ap.add_argument("--upgrade", nargs="?", const="all", default=None,
                     metavar="TARGET", choices=("all", "llamacpp", "ytdlp"),
                     help="升级资产（缺省 TARGET=all）")
-    ap.add_argument("--whisper-gpu", choices=("auto", "yes", "no"), default="auto",
-                    help="whisper GPU 支持（第558次）：auto=检测到 NVIDIA GPU 且交互"
-                         "终端才询问；yes=直接安装 cuBLAS 运行库；no=跳过（CPU）")
     args = ap.parse_args(argv)
     if args.check:
         _cli_check()
@@ -771,7 +680,6 @@ def main(argv=None):
     step0_check_state()  # 第514次：仅打印上次安装信息，不再跳过流程（幂等重查）
     step1_check_python()
     step2_prepare_env()
-    step2b_whisper_gpu(force=args.whisper_gpu)  # 第558次：whisper GPU 支持（可选）
     manifest = load_manifest()
     step3_install_llamacpp(manifest)
     step5_selfcheck()  # 第443次：NM 注册步骤撤销（用户裁定），仅保留健康自检

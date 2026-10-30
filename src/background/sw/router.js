@@ -6,7 +6,7 @@
 // =============================================================================
 import { handleWordDbMessage } from '../../lib/word-db.js';
 import { _ts, log } from './log.js';
-import { handleTranslateText, getChannelStatus } from './translate.js';
+import { handleTranslateText, getChannelStatus, handleSentTransGet, handleSentTransPut } from './translate.js';
 import { handleParseMaterial } from './parse-material.js';
 import { handleOcrRecognize } from './ocr.js';
 import { handleAsrLlmFile, handleSegmentByLlm } from './asr.js';
@@ -15,7 +15,7 @@ import {
   handleFetchSubtitle, submitAsrJobOnce, handleAsrJobPoll, handleYtdlSubtitles,
   handleFetchUrl, handleFetchText, handleKuroFetch
 } from './backend.js';
-import { wfFetchMemoized } from './wf.js';
+import { wfFetchMemoized, wfLangsMemoized } from './wf.js';
 
 // === MAIN world 函数注册表 ===
 // 这些函数会被序列化后在页面主世界执行（world:'MAIN'），只能访问页面 window/document。
@@ -82,6 +82,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 翻译渠道状态快照（成功/失败/连败/冷却/最近错误与耗时），
       //   引导页翻译分组状态行（guide/ch-health.js）读取。
       sendResponse({ ok: true, channels: getChannelStatus() });
+      return true;
+    case 'SENT_TRANS_GET':
+      // 句翻译持久缓存读（非单词翻译：字幕整句/右键多词选区）——
+      //   s_sent 键 `src|tgt|原文`，30 天过期判废+惰性删在 handler（sw/translate.js）。
+      handleSentTransGet(msg.src, msg.tgt, msg.texts)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'SENT_TRANS_PUT':
+      // 句翻译持久缓存写（仅成功译文；失败不落库防钉死 30 天）
+      handleSentTransPut(msg.src, msg.tgt, msg.entries)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;
     case 'FETCH_SUBTITLE':
       handleFetchSubtitle(msg.url)
@@ -193,6 +206,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       //   已到达但未回话，无此行=消息根本没送到 SW——一条日志即可分流定位。
       log('[VocabRadar][sw][' + _ts() + '] 收到 WF_FETCH: ' + msg.file);
       wfFetchMemoized(msg.file)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'WF_LANGS':
+      // 语言列表（用户裁定 2026-10-29"只记住小档，其他靠加载"）：引导页/弹窗/侧栏
+      //   渲染 middle/large 档语言下拉时经本消息拉数据集 README.md（SW 代理 + 同源
+      //   清单 sha256 校验），解析三段 GENERATED LANGUAGE TABLE 返回三档 {code:name}。
+      //   成功 promise 常驻缓存（与 files.json 同口径）。解析/白名单/校验见 handleWfLangs。
+      log('[VocabRadar][sw][' + _ts() + '] 收到 WF_LANGS');
+      wfLangsMemoized()
         .then((r) => sendResponse(r))
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;

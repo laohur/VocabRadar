@@ -14,7 +14,7 @@
   （src=auto 经 Unicode 脚本探测补齐，探测覆盖见 _SCRIPT_RANGES，缺省英语）。
 - 历史注记：进程内 NLLB-200-600M CT2 快路径已移除（CC-BY-NC 商用风险 +
   2026-10 基准专名漏译/长文乱码，被 LMT-60-0.6B 全面替代），ctranslate2/
-  sentencepiece 依赖退场（faster-whisper 仍传递依赖 ctranslate2）；"nllb"
+  sentencepiece 依赖退场（faster-whisper 移除后无残留消费方）；"nllb"
   旧值经 config._migrate_translate 归一到 LMT-60 卡名。
 - 首请求可能触发 llama-server 冷启动（含模型下载，分钟级）；生命周期
   （启停/空闲卸载/手动停机）归 translate_llm 实例，总览页「翻译 LLM」行。
@@ -95,6 +95,41 @@ def _strip_think(text):
     if "</think>" in text:
         text = text.split("</think>", 1)[1]
     return text.strip().removeprefix("<think>").strip()
+
+
+def is_runaway_text(text, src=""):
+    """翻译输出失控检测（退化重复输出过滤器）。
+
+    背景：翻译小模型偶发退化输出——HTTP 200 但内容是单字符无限复读
+    （如 "ooo呜呜呜呜呜…" 直至 max_tokens 截断；法中 "aïe" 一役实证）。
+    这类结果非空、文字系统合格，只有内容规则能拦。与扩展端
+    src/lib/runaway.js 三条规则同源同阈值（规则①②③一致），本侧命中即抛
+    RuntimeError → API 层 503，调用方（扩展 Backend 渠道/小程序）换下一
+    渠道或如实报错，而不是把乱串当成功直通展示。
+
+      ① 单字符连跑：同一字符连续 ≥6 个且全文 ≥12 字符 → 失控。
+         呜×30 一眼即中；"哈哈哈哈哈哈"(6) 因全文不足 12 放行，笑场短句不误伤。
+      ② 独特字符占比：全文 ≥24 字符且 去重字符数/全长 < 0.25 → 失控。
+         兜住 "ooo呜呜…"（2/33≈0.06）混串与交替复读（abababab…）。
+      ③ 长度膨胀：原文 ≥4 字符且 译文长度 > max(原文×6, 60) → 失控。
+         "只输出译文"约束下正常译文远达不到该倍率；短原文以 60 字符兜底。
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    run = mx = 1
+    for i in range(1, len(t)):
+        run = run + 1 if t[i] == t[i - 1] else 1
+        if run > mx:
+            mx = run
+    if mx >= 6 and len(t) >= 12:
+        return True
+    if len(t) >= 24 and len(set(t)) / len(t) < 0.25:
+        return True
+    s = (src or "").strip()
+    if len(s) >= 4 and len(t) > max(len(s) * 6, 60):
+        return True
+    return False
 
 
 def _lang_two(code):
@@ -195,4 +230,7 @@ class TranslateEngine:
             content = data["choices"][0]["message"]["content"] or ""
         except (ValueError, KeyError, IndexError) as e:
             raise RuntimeError(f"llama-server 响应格式异常：{e}")
+        if is_runaway_text(_strip_think(content), body_text):
+            raise RuntimeError("模型输出失控（退化重复输出，如 'ooo呜呜呜…'），"
+                               "按无效结果处理——请换渠道/重试")
         return {"text": _strip_think(content), "model": model_name}

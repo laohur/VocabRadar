@@ -11,7 +11,10 @@
 //   3) loadSettings/detectTranslator/checkBilibiliLogin 失败时降级显示，不抛错；
 //   4) init 完成后显式移除 #popupLoading 提示，避免误判"没弹"。
 
-import { initLang, getLang, setLang, onLangChange, t, UI_LANGS, TRANSLATE_LANGS, LANG_NAMES } from '../lib/i18n.js';
+import { initLang, getLang, setLang, onLangChange, t, UI_LANGS } from '../lib/i18n.js';
+// 2026-10-29 三档语言列表：目标/释义语言下拉按 langListTier 档位渲染
+//   （小档内置 SMALL_LANGS 43 语，中/大档经 SW WF_LANGS 从 VocabFreq README.md 运行时加载）
+import { SMALL_LANGS, WF_TIERS, DEFAULT_WF_TIER } from '../lib/langlists.js';
 
 // 在 popup 顶部显示错误横幅（避免白屏无法诊断）
 function showPopupError(err) {
@@ -63,33 +66,79 @@ window.addEventListener('unhandledrejection', (e) => showPopupError(e.reason));
 /**
  * 填充目标语言/释义语言下拉菜单选项
  * 反思（2026-08-02 修正）：初版硬编码10种语言，用户要求"目标和释义语言有几十种"。
- *   改为从 i18n.js TRANSLATE_LANGS + LANG_NAMES 动态生成，避免硬编码与 i18n.js 不同步。
- *   数据源（42种）与 preprocess.mjs 动态扫描的 small_*.msgpack.bin 文件列表一致。
+ *   后改为 i18n.js TRANSLATE_LANGS 常量渲染。
+ * 2026-10-29 三档数据集（用户裁定"形式不变内容变""只记住小档，其他靠加载"）：
+ *   改按 langListTier 档位渲染——小档同步 SMALL_LANGS；中/大档经 SW WF_LANGS
+ *   异步加载，未到达前以小档列表过渡（不写 storage），到达后按当前档重填充。
  */
-function populateTranslateLangOptions() {
-  const selects = ['learnLanguage', 'meaningLanguage'];
-  for (const id of selects) {
+// WF_LANGS 成功结果缓存 {small:{码:自称},middle:…,large:…}（常驻）与在途请求去重（与 guide.js 同模式）
+let _wfTiers = null;
+let _wfTiersPromise = null;
+function tierLangMap(tier) {
+  if (_wfTiers && _wfTiers[tier] && Object.keys(_wfTiers[tier]).length) return _wfTiers[tier];
+  return (tier === DEFAULT_WF_TIER) ? SMALL_LANGS : null;   // 中/大档未加载返回 null
+}
+function requestWfTiers() {
+  if (_wfTiersPromise) return _wfTiersPromise;
+  _wfTiersPromise = new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: 'WF_LANGS' }, (r) => {
+        if (chrome.runtime.lastError || !r || !r.ok || !r.tiers) { _wfTiersPromise = null; resolve(null); return; }
+        _wfTiers = r.tiers;
+        resolve(r.tiers);
+      });
+    } catch (e) { _wfTiersPromise = null; resolve(null); }
+  });
+  return _wfTiersPromise;
+}
+function populateTranslateLangOptions(tier, curLearn, curMeaning) {
+  let map = tierLangMap(tier);
+  if (!map) {
+    console.log(`[VocabRadar][popup] 档位 ${tier} 语言列表未加载，先以小档过渡，WF_LANGS 到达后重填充`);
+    requestWfTiers().then((tiers) => {
+      if (!tiers) return;
+      // 重填充前重读 storage：档位若已变则交给新的填充流程，选中值取最新已存设置
+      chrome.storage.local.get(['langListTier', 'learnLanguage', 'meaningLanguage'], (s) => {
+        const nowTier = WF_TIERS.includes(s.langListTier) ? s.langListTier : DEFAULT_WF_TIER;
+        if (nowTier === tier) populateTranslateLangOptions(tier, s.learnLanguage, s.meaningLanguage);
+      });
+    });
+    map = SMALL_LANGS;
+  }
+  const cur = { learnLanguage: curLearn, meaningLanguage: curMeaning };
+  let count = 0;
+  for (const id of Object.keys(cur)) {
     const sel = document.getElementById(id);
     if (!sel) continue;
-    // 已填充则跳过（防止重复填充）
-    if (sel.options.length > 0) continue;
-    // 20260930（用户："你的释义语言全是英文全称，纠正"）：撤销第二百二十八次「释义语言统一
-    //   英文名称」旧决策——两组下拉统一走本地化自称 LANG_NAMES，且自称前加两位代码+空格
-    //   （用户令"语言列表的语言自称之前加上两位代码和空格"），与引导页 renderLangSelect 同口径。
-    for (const lang of TRANSLATE_LANGS) {
+    sel.innerHTML = '';
+    // 20260930（用户："你的释义语言全是英文全称，纠正"）：自称名前加两位代码+空格，
+    //   与引导页 renderLangSelect 同口径；未命中语言兜底显示码
+    for (const lang of Object.keys(map)) {
       const opt = document.createElement('option');
       opt.value = lang;
-      const label = LANG_NAMES[lang] || lang;
-      opt.textContent = LANG_NAMES[lang] ? `${lang} ${label}` : label;
+      opt.textContent = map[lang] ? `${lang} ${map[lang]}` : lang;
+      sel.appendChild(opt);
+      count++;
+    }
+    // 已存值不在当前档列表（如从其他档切来）：追加纯码项，保证选中不丢
+    const val = cur[id];
+    if (val && !map[val]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = val;
       sel.appendChild(opt);
     }
+    if (val) sel.value = val;
   }
-  console.log(`[VocabRadar][popup] 填充 ${TRANSLATE_LANGS.length} 种目标/释义语言选项`);
+  console.log(`[VocabRadar][popup] 档位 ${tier} 填充 ${count / 2} 种目标/释义语言选项`);
 }
 
 const DEFAULTS = {
   learnLanguage: 'en',
   meaningLanguage: 'zh',
+  // 2026-10-29 三档数据集：语言列表档位（small/middle/large），默认小档（用户裁定），
+  //   决定目标/释义语言下拉列表内容与词频文件档位（与 settings.js DEFAULT_SETTINGS 对齐）
+  langListTier: DEFAULT_WF_TIER,
   // 反思（2026-08-14 第五十四次修正）：用户裁定"调整词频就能凸显，不应更改默认值"。
   //   恢复默认 5000，撤销第五十二次误改的 0。
   //   2026-09-29（用户："默认提示4000-5000词频"）：默认曾改 4000（配 rankThresholdMax=5000 词频带）；
@@ -244,13 +293,14 @@ async function init() {
   let settings = {};
   try {
     settings = await withTimeout(loadSettings(), 3000, 'loadSettings');
-    // 反思（2026-08-02 修正）：先填充目标/释义语言下拉菜单选项（42种），
-    //   再 setVal，否则 select 为空 setVal 不生效
-    populateTranslateLangOptions();
+    // 反思（2026-08-02 修正）：先填充目标/释义语言下拉菜单选项，再 setVal，
+    //   否则 select 为空 setVal 不生效。
+    //   2026-10-29：填充改按 langListTier 档位（settings.langListTier），并由
+    //   populateTranslateLangOptions 内部设置选中值（含不在列表时的纯码兜底项）
+    const tier = WF_TIERS.includes(settings.langListTier) ? settings.langListTier : DEFAULT_WF_TIER;
+    populateTranslateLangOptions(tier, settings.learnLanguage, settings.meaningLanguage);
     const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
     const setChk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = val; };
-    setVal('learnLanguage', settings.learnLanguage);
-    setVal('meaningLanguage', settings.meaningLanguage);
     setVal('rankThreshold', settings.rankThreshold);
     setChk('textHintEnabled', settings.textHintEnabled);
     setChk('sidebarEnabled', settings.sidebarEnabled);
@@ -385,7 +435,15 @@ function bindOptionChanges() {
   };
   document.getElementById('hintFirstBg').addEventListener('change', (e) => { saveSetting('hintFirstBg', e.target.value); updateSample(); });
   document.getElementById('hintFirstFg').addEventListener('change', (e) => { saveSetting('hintFirstFg', e.target.value); updateSample(); });
-  document.getElementById('hintLaterEnabled').addEventListener('change', (e) => saveSetting('hintLaterEnabled', e.target.checked));
+  // 反思（2026-10-30）：本开关在语义上是"注释重复生词"，只是沿用了 hintLaterEnabled 这个旧键名。
+  //   引导页对同一复选框是 hintLaterEnabled + annotateRepeat 双写，这里此前只写单键，
+  //   导致从 popup 打开开关后：视频侧栏（只读 annotateRepeat）依旧按关处理，而引导页显示已勾选。
+  //   两处必须同口径双写，否则同一个"重复"概念在三处机制里分裂。
+  document.getElementById('hintLaterEnabled').addEventListener('change', (e) => {
+    const v = e.target.checked;
+    saveSetting('hintLaterEnabled', v);
+    saveSetting('annotateRepeat', v);
+  });
   // 反思（2026-08-06）：侧邻提示开关变化时提示用户刷新后生效
   //   旧版开关变化时直接操作 DOM（追加/移除 .beaver-side-ann），反复切换导致"文本提示消失"。
   //   修正：开关变化只写入 storage，不操作已有 DOM。新扫描的词才追加注释，需刷新生效。
