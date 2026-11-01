@@ -21,6 +21,12 @@
  *      时放行——源文本复读的忠实翻译（"非常非常非常"→"very very very
  *      good"）不是失控。跨度 ≥10 门槛放行 "谢谢谢谢谢谢"（3×谢谢=6）类
  *      叠词强调。
+ *   ⑤ 长度比值带（第574次，用户裁定）：译文权重字节/原文权重字节 落在 0.3~3
+ *      倍带外 → 判废（<0.3 塌缩=漏译/错配；>3 膨胀=复读/失控加权）。原文权重
+ *      ≥20 字节起检——短句/单词查询天然不触发，词典层零影响。首版单向下限
+ *      0.15 太极端漏检（用户实测），改区间双向。正常 en→zh 译文比 0.3~0.7
+ *      （汉字 3 字节）、zh→en 约 1~2.5，带宽内余量适中。先例：Moses
+ *      clean-corpus-n 长度比过滤、翻译质量估计（QE）长度比特征。
  * 检测思路先例：OpenAI Whisper 官方以压缩比判解码循环并换档重试
  *   （compression_ratio_threshold=2.4）、LibreTranslate PR #554 复读折叠、
  *   Argos Translate PR #235 教训（应用侧只做检测+回退，不动解码）。
@@ -31,6 +37,35 @@
 //   口径，会误删中日韩字符致规则④对中文译文失效），\p{L}\p{N} 含 CJK。
 function _normText(s) {
   return String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+// 权重字节：CJK/全宽字符按 3 计、其余按 1（近似 UTF-8 字节数，回避 TextEncoder
+//   依赖）。跨语言长度比对必须用字节口径——拉丁文按字符与中文比会差 3 倍失真。
+function _weightBytes(s) {
+  let w = 0;
+  for (const ch of String(s || '')) {
+    const c = ch.codePointAt(0);
+    w += (c >= 0x2E80) ? 3 : 1;   // 0x2E80 起 CJK/谚文/假名/全宽区；ASCII/拉丁/西里尔按 1
+  }
+  return w;
+}
+
+/**
+ * 长度比值带判定（规则⑤独立出口）：原文权重 ≥20 字节起检，译文/原文权重
+ *   比落在 0.3~3 带外（<0.3 塌缩 / >3 膨胀）→ true。供配对层（bilingual-track
+ *   站上第二轨命中校验，只应用此规则不判复读——字幕原文自身复读不罕见）与
+ *   isRunawayText 共用。
+ * @param {string} text 译文
+ * @param {string} src 原文
+ * @returns {boolean}
+ */
+export function isLengthRatioBad(text, src) {
+  const sw = _weightBytes(src);
+  if (sw < 20) return false;
+  const tw = _weightBytes(text);
+  if (tw <= 0) return false;   // 空译文由调用方口径处理（isRunawayText 开头已放行空）
+  const ratio = tw / sw;
+  return ratio < 0.3 || ratio > 3;
 }
 
 // t 中是否存在长度 [minL, maxL] 的片段连续出现 ≥minTimes 次、总跨度 ≥minSpan
@@ -88,6 +123,9 @@ export function isRunawayText(text, src) {
     // 原文侧放宽：不限跨度（源文本复读长短不一，忠实翻译不该误伤）
     if (!(sn && _hasRepeatRun(sn, 2, 24, 3, 0))) return true;
   }
+
+  // 规则⑤：长度比值带（第574次）——译文/原文权重比带外 = 漏译/错配/膨胀
+  if (s && isLengthRatioBad(t, s)) return true;
 
   return false;
 }

@@ -29,12 +29,21 @@ export async function backendSubtitlesFallback(lang, prev) {
   const resp = await fetchSubsViaBackend(lang);
   if (resp && resp.ok && Array.isArray(resp.cues) && resp.cues.length) {
     console.log('[VocabRadar][youtube] backend 兜底成功: lang=' + resp.lang + ' kind=' + resp.kind + ' cues=' + resp.cues.length);
+    const bt = {
+      languageCode: resp.lang || lang || '',
+      name: 'backend (' + (resp.kind || 'auto') + ')',
+      kind: 'asr', baseUrl: '', _backend: true,
+    };
+    // 第574次：原生轨道列表在手（prev，五路内容拉取偶发失败——PoToken/签名过期）
+    //   时，backend 轨**追加到列表尾**而非整列替换——此前 "en=English" 被整个换成
+    //   "en - backend (auto)"、字幕内容随之改变（用户报告的轨道突变根因）。原生轨
+    //   保留可手选/重拉顶回；默认选中 backend 轨（尾位，内容与选中名实相符）。
+    if (prev && Array.isArray(prev.tracks) && prev.tracks.length) {
+      const tracks = [...prev.tracks, bt];
+      return { tracks, subtitles: resp.cues, pickedIndex: tracks.length - 1 };
+    }
     return {
-      tracks: [{
-        languageCode: resp.lang || lang || '',
-        name: 'backend (' + (resp.kind || 'auto') + ')',
-        kind: 'asr', baseUrl: '', _backend: true,
-      }],
+      tracks: [bt],
       subtitles: resp.cues,
       pickedIndex: 0,
     };

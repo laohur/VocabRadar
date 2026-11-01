@@ -308,9 +308,10 @@ DEFAULTS = {
         # 注意 MiniCPM5 系纯文本无 mmproj，选它则 LLM 视觉 OCR 失效，视觉需切回
         # Qwen 系或 MiniCPM-V-4.7（后者为多模态）。
         "model": "",
-        # 默认全关：不预载、业务请求不自动拉起；管理页点启动 = 写 stopped:false
-        # （用户设定持久化），点关停 = 移除该键回落默认停机。
-        "stopped": True,
+        # 默认随用随拉（20261101 用户裁定"默认自动拉起"）：业务请求到来自动
+        # 拉起；管理页点关停 = 写 stopped:true（持久化拦截自动拉起），点启动 =
+        # 移除该键回落默认。
+        "stopped": False,
         "cards": _BUILTIN_CARDS,
     },
     "asr": {
@@ -322,7 +323,7 @@ DEFAULTS = {
         "model": "whisper-large-v3-turbo",
         "cards": _BUILTIN_ASR_CARDS,
         "mode": "on-demand",
-        "stopped": True,
+        "stopped": False,  # 默认随用随拉（同 llm 段 20261101 裁定口径）
         "cache": True,
         # 转写并发槽位（默认 4）：URL job 与同步 multipart 转写共用同一槽位
         # 池，超出者排队。引擎按模型串行（0.x 一个 Model 仅一个 run 在飞），
@@ -332,7 +333,7 @@ DEFAULTS = {
         # 自动补拉 hf → hf-mirror）。VAD 是引擎组件不设卡。
         "vad_model_path": "",
     },
-    "ocr": {"engine": "rapidocr", "mode": "on-demand", "stopped": True},  # engine: llm | rapidocr；mode 仅 rapidocr 生效（llm 归 llm 段管）
+    "ocr": {"engine": "rapidocr", "mode": "on-demand", "stopped": False},  # engine: llm | rapidocr；mode 仅 rapidocr 生效（llm 归 llm 段管）；stopped 默认随用随拉（20261101 裁定）
     # 翻译模型选择（值 = translate_llm.cards 卡片名，全部走翻译专用 llama-server
     # 实例）：默认 = Hy-MT2-1.8B 卡（2026-10-V1 基准决策④）；备选 LMT-60-1.7B
     # （中量档）与 LMT-60-0.6B（NLLB 平替轻量卡）。进程内 NLLB 快路径与
@@ -340,11 +341,11 @@ DEFAULTS = {
     # （基准实测 NLLB 专名漏译/乱码 + CC-BY-NC 商用风险；Index 术语译坏）——
     # 旧值经 _migrate_translate 内存归一，不悬空。首请求可能触发 llama-server
     # 冷启动/下载。管理页翻译段下拉按模型名展示。
-    "translate": {"model": _HY_MT2_CARD["name"], "mode": "on-demand", "stopped": True, "idle_timeout": 600},
+    "translate": {"model": _HY_MT2_CARD["name"], "mode": "on-demand", "stopped": False, "idle_timeout": 600},
     # 翻译 LLM 引擎（llama-server 实例）：与对话 LLM（llm 段，7788）分开启停、
     # 分开选卡，默认卡（首卡）= Hy-MT2-1.8B，备选 = LMT-60-1.7B（中量档）、
     # LMT-60-0.6B（轻量档）。对话/OCR 归 llm 段管，翻译 llm 归本段管，互不牵连。
-    # 默认全关同 llm 段口径。
+    # 默认随用随拉同 llm 段口径（20261101 裁定）。
     "translate_llm": {
         "engine": "llamacpp",
         "port": 7789,            # 独立内部端口（llm 段 7788）
@@ -353,7 +354,7 @@ DEFAULTS = {
         "mode": "on-demand",
         "idle_timeout": 600,
         "model": "",             # 空 = 用首卡（内置 Hy-MT2-1.8B，LMT-60 两档备选）
-        "stopped": True,
+        "stopped": False,
         "cards": [_HY_MT2_CARD, _LMT60_17B_CARD, _LMT60_CARD],
     },
     # cookiefile：Netscape 格式 cookie.txt 路径——仅登录墙内容需要（YouTube 年龄
@@ -481,17 +482,17 @@ def needs_setup():
 def set_engine_stopped(section, stopped):
     """持久化引擎手动启停标志（config.json <section>.stopped）。
 
-    默认值 stopped=true（默认全关，不自动拉起）。增量更新（读盘→改单键→save），
-    不固化完整配置：
-    - stopped=True：移除该键 → 回落默认（停机）；
-    - stopped=False：写入 false → 用户设定持久化（业务请求可按需拉起）。
+    默认值 stopped=false（默认随用随拉，业务请求自动拉起，20261101 裁定）。
+    增量更新（读盘→改单键→save），不固化完整配置：
+    - stopped=True（管理页关停）：写入 true → 持久化拦截自动拉起；
+    - stopped=False（管理页启动）：移除该键 → 回落默认（随用随拉）。
     """
     disk = _read_disk()
     sec = disk.setdefault(section, {})
     if not isinstance(sec, dict):
         sec = disk[section] = {}
     if stopped:
-        sec.pop("stopped", None)
+        sec["stopped"] = True
     else:
-        sec["stopped"] = False
+        sec.pop("stopped", None)
     save(disk)

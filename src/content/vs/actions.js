@@ -78,7 +78,8 @@ export async function runVideoQuery(text) {
 }
 
 /**
- * learn 按钮（🎯）：视频侧栏草稿导入——字幕正文（buildSubtitleBody）+ 生词
+ * learn 按钮（🎯）：视频侧栏草稿导入——字幕原文（buildSubtitleBody(false)，不含
+ * 注释；用户裁定"送给网站的学习内容应当是原始的，不包括注释"）+ 生词
  * （getAllAnnotations，trim+小写去重）组装草稿，id 前缀 ext-v- 与网页草稿区分
  * （同视频换集/换页各自成稿），复用 ws/draft-export 的缓存 upsert（网站按
  * id+version 幂等）；成功后跳转站点学习页该卷轴详情页（/learn?id=<草稿id>，
@@ -89,7 +90,8 @@ export async function runVideoQuery(text) {
  */
 export async function onLearnClickVs() {
   try {
-    const body = await buildSubtitleBody();
+    // 送站草稿只带字幕原文：注释是扩展内的学习提示，不属于原始学习内容
+    const body = await buildSubtitleBody(false);
     const text = String(body || '').trim();
     if (!text) { toast(t('learn.noContent')); return; }
     const title = (document.title || '').trim() || location.hostname;

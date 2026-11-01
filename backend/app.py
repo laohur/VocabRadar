@@ -46,7 +46,7 @@ def create_app(cfg=None):
     app.config["VERSION"] = VERSION
     # 引擎实例唯一属主挂在这里，蓝图经 current_app.extensions 取用
     llm = LlmEngine(cfg.get("llm", {}))
-    translate_llm = LlmEngine(cfg.get("translate_llm", {}))  # 翻译专用实例（7789），与对话 LLM 分开启停
+    translate_llm = LlmEngine(cfg.get("translate_llm", {}), "translate_llm")  # 翻译专用实例（7789），与对话 LLM 分开启停；stopped 持久化落 translate_llm 段
     app.extensions["engines"] = {
         "llm": llm,
         "translate_llm": translate_llm,

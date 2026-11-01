@@ -31,7 +31,7 @@ import { swRelatedWords, invalidateRelRankIndex } from './embeddings-engine.js';
 // 第570次：句翻译缓存原语（哑 KV，管理方 sw/translate.js handleSentTrans*）。
 //   经本文件再导出供门面 word-db.js 聚合（SW 侧消息走 router.js SENT_TRANS_* 直达，
 //   不过 handleWordDbMessage——s_sent 非词典语义，不占 WORD_DB_ 前缀）。
-export { idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweep } from './db-ops.js';
+export { idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweepChunk } from './db-ops.js';
 
 export async function getWord(lang, word) {
   if (!lang || !word) return null;

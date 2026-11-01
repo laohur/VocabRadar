@@ -62,7 +62,7 @@ class AsrEngine:
         self._lock = threading.Lock()
         self._starting = False         # 三层防重入标志（同 llm_engine）
         # 手动停机标志，置位期间懒加载被拒绝；从 config <asr>.stopped 恢复：
-        # 默认 True（默认全关），重启后仍尊重用户设定
+        # 默认 False（默认随用随拉，20261101 裁定），仅管理页显式关停持久化 true 拦截
         self._manual_stop = bool(self.cfg.get("stopped"))
         self._load_note = ""           # 最近一次加载失败说明（status 透出）
         self._last_used = 0.0
@@ -95,7 +95,7 @@ class AsrEngine:
         with self._lock:
             if force:
                 self._manual_stop = False
-                config.set_engine_stopped("asr", False)  # 持久化用户启动设定
+                config.set_engine_stopped("asr", False)  # 解除持久化关停（移除键回落默认随用随拉）
             elif self._manual_stop:
                 raise RuntimeError("ASR 引擎已手动停机，请到管理页重新启动")
             card = self.card
@@ -134,7 +134,7 @@ class AsrEngine:
         """手动卸载模型（管理页关停按钮；on-demand 之外显式入口）。线程安全。
 
         置位手动停机标志，业务请求不再自动重新加载；VAD 常驻实例一并释放；
-        持久化到 config（移除键回落默认停机，进程重启后仍保持停机）。"""
+        持久化到 config（写 stopped:true，进程重启后仍拦截自动拉起）。"""
         with self._lock:
             if self._starting:
                 raise RuntimeError("ASR 引擎正在加载中，请稍候再关停")

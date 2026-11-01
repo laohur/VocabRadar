@@ -370,19 +370,25 @@ export async function startVideoController(platform) {
     //   （其内部自动同步 overlay）。防风暴：每视频轮次限 3 次；字幕已在手（_subOk）/
     //   ASR 运行中不重拉。换集重入：移除上一轮 handler 注册本轮（闭包绑定本轮
     //   video/settings/sup/myRequestId），过期轮次请求直接丢弃。
+    //   20261031 用户裁定追加「就绪后重拉+定时兜底」：初始拉取失败（播放器晚就绪/
+    //   广告/全路失败）后由 scheduleAutoRepull 自动重试（各"无字幕"终态处调用），
+    //   不再依赖用户点 CC（开源先例：AlwaysCC/subtitle.im 均为就绪后持续重试模式）。
     let _subOk = false;        // 本轮字幕是否已成功上屏（侧栏/overlay-only 直启/ASR 缓存）
     let _ttRetryCount = 0;     // 本轮重拉计数（每轮限 3 次）
+    let _repullTimers = [];    // 定时兜底句柄（上屏即清；换集由 myRequestId 守卫拦截）
+    let scheduleAutoRepull = null; // 就绪后重拉调度器（YouTube 分支赋值；B站不调度保持 null）
     if (platform !== PLATFORM.BILIBILI) {
       if (_ttLastHandler) {
         try { window.removeEventListener('vr-timedtext-captured', _ttLastHandler); } catch (_) { /* ignore */ }
       }
-      const ttHandler = async () => {
+      // 重拉主体（捕获信号与定时兜底共用）：守卫→计数→重拉→上屏；成功即清定时兜底
+      const doRepull = async (why) => {
         try {
           if (myRequestId !== _requestId) return;   // 过期轮次（换集后双保险）
           if (_subOk || isASRActive()) return;       // 字幕已在手/ASR 运行中，不重拉
           if (_ttRetryCount >= 3) return;            // 每视频限 3 次防风暴
           _ttRetryCount += 1;
-          console.log('[VocabRadar][video-controller] timedtext 捕获信号 → 重拉 YouTube 轨道（第 ' + _ttRetryCount + '/3 次）');
+          console.log('[VocabRadar][video-controller] ' + why + ' → 重拉 YouTube 轨道（第 ' + _ttRetryCount + '/3 次）');
           const result2 = await getYouTubeSubtitles(settings.learnLanguage);
           if (myRequestId !== _requestId) return;    // 重拉期间换集，丢弃
           const subs2 = result2 ? (Array.isArray(result2) ? result2 : (result2.subtitles || [])) : [];
@@ -405,13 +411,35 @@ export async function startVideoController(platform) {
             });
             _subOk = true;
           }
+          // 第574次：上屏后同步轨道下拉——初始列表为空/backend 占位时，重拉拿到
+          //   新列表（原生轨或"原生轨+追加 backend 轨"）应刷新，防"下拉与面板内容
+          //   脱节"。手选/ASR/OCR 选中态由 setTracks 内部保护恢复；面板已有字幕时
+          //   其自动加载链首轮即空转（_subtitles.length>0 直接 return）。
+          if (result2 && Array.isArray(result2.tracks) && result2.tracks.length
+              && Number.isInteger(result2.pickedIndex) && result2.pickedIndex >= 0) {
+            setTracks(result2.tracks, result2.pickedIndex,
+              (vcState.currentPlatform === PLATFORM.BILIBILI) ? fetchBilibiliTrack : fetchYouTubeTrack);
+          }
+          _repullTimers.forEach(clearTimeout);
+          _repullTimers = [];
         } catch (e) {
           console.warn('[VocabRadar][video-controller] timedtext 重拉异常:', e);
         }
       };
+      const ttHandler = () => { doRepull('timedtext 捕获信号'); };
       _ttLastHandler = ttHandler;
       window.addEventListener('vr-timedtext-captured', ttHandler);
       console.log('[VocabRadar][video-controller] timedtext 捕获监听已注册（点开 CC 自动发现字幕）');
+      // 20261031 用户裁定「就绪后重拉+定时兜底」：视频已就绪（waitForVideoReady 已
+      //   await 过）立即重拉一次，未果 10s/25s 再试——与捕获信号共享 3 次上限与
+      //   _subOk/isASRActive 守卫。防重入：兜底句柄已在即短路（多终态调度点幂等）。
+      scheduleAutoRepull = () => {
+        if (myRequestId !== _requestId || _subOk || isASRActive()) return;
+        if (_repullTimers.length) return;
+        doRepull('初始失败自动重拉(就绪后)');
+        _repullTimers.push(setTimeout(() => doRepull('定时兜底+10s'), 10000));
+        _repullTimers.push(setTimeout(() => doRepull('定时兜底+25s'), 25000));
+      };
     } else {
       // B站镜像（20261018 用户批"要"：补齐 B站字幕捕获重试）：page-fetch.js 捕获
       // 播放器自己的 wbi/v2 / 字幕 JSON（bilibili-fetcher 广播 vr-bili-subtitle-captured）。
@@ -448,6 +476,11 @@ export async function startVideoController(platform) {
               annotateRepeat: settings.annotateRepeat === true
             });
             _subOk = true;
+          }
+          // 第574次：同 YouTube doRepull——上屏后同步轨道下拉，防下拉与面板脱节
+          if (result2 && Array.isArray(result2.tracks) && result2.tracks.length
+              && Number.isInteger(result2.pickedIndex) && result2.pickedIndex >= 0) {
+            setTracks(result2.tracks, result2.pickedIndex, fetchBilibiliTrack);
           }
         } catch (e) {
           console.warn('[VocabRadar][video-controller] B站重拉异常:', e);
@@ -487,7 +520,8 @@ export async function startVideoController(platform) {
       }
       // overlay-only（侧栏被停）——无侧栏可显示错误/ASR 兜底，直接放弃；被停用才到此分支
       if (sup.videoSidebar) {
-        console.log('[VocabRadar][video-controller] overlay-only：字幕获取失败，无叠加内容');
+        console.log('[VocabRadar][video-controller] overlay-only：字幕获取失败，调度自动重拉');
+        if (scheduleAutoRepull) scheduleAutoRepull();
         return;
       }
       // 用户反馈"语音识别为啥一直选中，哪怕是刷新网页"：此前无字幕时自动启动 ASR
@@ -499,6 +533,8 @@ export async function startVideoController(platform) {
       } else {
         showNoSubtitle();
       }
+      // 20261031 自动重拉：缓存未命中/无字幕终态后调度兜底（缓存命中时 _subOk 已短路）
+      if (scheduleAutoRepull) scheduleAutoRepull();
       return;
     }
 
@@ -513,7 +549,8 @@ export async function startVideoController(platform) {
       console.warn('[VocabRadar][video-controller] 该视频无字幕');
       // overlay-only（侧栏被停）——无字幕即无叠加内容，不触侧栏 ASR 兜底；被停用才到此分支
       if (sup.videoSidebar) {
-        console.log('[VocabRadar][video-controller] overlay-only：该视频无字幕，无叠加内容');
+        console.log('[VocabRadar][video-controller] overlay-only：该视频无字幕，调度自动重拉');
+        if (scheduleAutoRepull) scheduleAutoRepull();
         return;
       }
       // 不自动全量启动 ASR，避免每次刷新都自动识别；但缓存命中须与主路径同口径：
@@ -532,6 +569,8 @@ export async function startVideoController(platform) {
         console.error('[VocabRadar][video-controller] ASR 缓存加载失败:', e);
         showNoSubtitle();
       }
+      // 20261031 自动重拉：无字幕终态后调度兜底（缓存命中时 _subOk 已短路）
+      if (scheduleAutoRepull) scheduleAutoRepull();
       return;
     }
 
@@ -609,6 +648,8 @@ export async function startVideoController(platform) {
           console.error('[VocabRadar][video-controller] fetch 选中轨道失败:', e);
           showNoSubtitle();
         }
+        // 20261031 自动重拉：选中轨字幕仍空/重试失败后调度兜底（成功上屏时 _subOk 已短路）
+        if (scheduleAutoRepull) scheduleAutoRepull();
       } else if (tracks && tracks.length > 0) {
         // 4. pickedIndex=-1（无 learn 轨，20261029 裁定）：默认字幕不启用——
         //    不再 fetch 第一条（旧兜底违背"不是用户选定的语言就不应该注释"）。

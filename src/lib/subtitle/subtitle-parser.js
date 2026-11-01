@@ -62,6 +62,14 @@ function mergeFragmentEvents(list) {
     if (sentenceEnd(cur.text) || cur.text.length >= 80 || (cur.end - cur.start) >= 7 || gapNext >= 2) flush();
   }
   flush();
+  // 第575次：行间重叠收敛——ASR json3 事件区间天然互相重叠（滚动窗口，实测
+  //   合并后 221/229 行与后行重叠、最大 4.36s），行尾沿用碎片最大 end 会让
+  //   相邻行交叠；消费端（overlay findCurrentSubtitle / 侧栏 highlightCurrent）
+  //   在重叠期会选中较旧的行，表现为字幕比画面 CC 晚约 3 秒。此处把每行 end
+  //   收敛到下一行 start（事件天然按时间有序，start 单调不减，不会产生 end<start）。
+  for (let i = 0; i < out.length - 1; i++) {
+    if (out[i].end > out[i + 1].start) out[i].end = out[i + 1].start;
+  }
   return out;
 }
 

@@ -372,14 +372,17 @@ def _clean_download_stale():
 class LlmEngine:
     """llama-server 进程属主。实例挂在 app.extensions['engines']（唯一属主）。"""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, section="llm"):
         self.cfg = cfg or {}
+        self.section = section  # config 段名（llm / translate_llm）：stopped 持久化落点，
+        # 翻译实例不写对话 LLM 段（此前硬编码 "llm"，translate_llm 关停会误伤对话引擎）
         self.proc = None
         self.lock = threading.Lock()
         self._starting = False  # start() 健康等待期间为 True，idle_watch 须避让
         # 手动停机标志——stop() 置位、start() 解除；置位期间惰性拉起点
         # （api/llm.py 反代、core/ocr.py LLM 识别）不得自动拉起。
-        # 从 config <llm>.stopped 恢复：默认 True（默认全关），重启后仍尊重用户设定
+        # 从 config <llm>.stopped 恢复：默认 False（默认随用随拉，
+        # 20261101 裁定），仅管理页显式关停持久化 true 拦截
         self._manual_stop = bool(self.cfg.get("stopped"))
         self.inflight = 0       # 活跃请求数（on-demand 防推理中被空闲误杀）
         self.last_used = time.time()
@@ -745,7 +748,7 @@ class LlmEngine:
             time.sleep(0.5)
         with self.lock:
             self._manual_stop = False  # 显式 start（管理页按钮）解除手动停机抑制
-            config.set_engine_stopped("llm", False)  # 持久化用户启动设定（stopped:false）
+            config.set_engine_stopped(self.section, False)  # 解除持久化关停（移除键回落默认随用随拉）
             if self.proc is not None and self.proc.poll() is None:
                 if self._health_ok():  # 探活 200 才算已在服务
                     return True
@@ -846,14 +849,14 @@ class LlmEngine:
         return out
 
     def stop(self, manual=True):
-        """停机。manual=True（管理页按钮）置位手动停机标志并持久化（进程重启后
-        保持停机，回落默认全关）；manual=False（on-demand 空闲自动退出）不置位，
-        下次请求照常自动拉起。"""
+        """停机。manual=True（管理页按钮）置位手动停机标志并持久化
+        stopped:true（进程重启后仍拦截自动拉起）；manual=False（on-demand
+        空闲自动退出）不置位，下次请求照常自动拉起。"""
         if manual:
             with self.lock:
                 self._manual_stop = True
                 self._stop_locked()
-            config.set_engine_stopped("llm", True)  # 持久化主动关停（移除键回落默认停机）
+            config.set_engine_stopped(self.section, True)  # 持久化主动关停（写 true 拦截自动拉起）
         else:
             with self.lock:
                 self._stop_locked()

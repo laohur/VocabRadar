@@ -7,7 +7,7 @@
 //   供 SENT_TRANS_GET/PUT，s_sent 单条 30 天过期）。渠道实现见 translate-channels.js。
 // =============================================================================
 import { cleanDictEntry } from '../../lib/dict-clean.js';
-import { getWord, updateFields, idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweep } from '../../lib/word-db.js';
+import { getWord, updateFields, idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweepChunk } from '../../lib/word-db.js';
 import { isRunawayText } from '../../lib/runaway.js';
 import { _ts, log } from './log.js';
 import {
@@ -329,17 +329,34 @@ async function _bridgeTryChannel(channel, p, word, src, tgt) {
 // 说人话：非单词翻译（字幕整句 bilingual-trans / 右键多词选区 translateSentence）
 //   的译文落 beaver-dict 新 store s_sent（键 `src|tgt|原文`，值 {v, ts}），单条
 //   30 天过期——读侧判废（过期视为未命中并顺手删行），SW 会话内首个句缓存消息
-//   触发一次全表过期清扫。单词翻译不走本缓存（词典 d_trans 权威 + 翻译包对账，
+//   触发一次过期清扫（延后 + 分批，见 _sentSweepOnce）。单词翻译不走本缓存（词典 d_trans 权威 + 翻译包对账，
 //   见 translator/index.js getWordCached），失败译文（null）也不落缓存（只进
 //   调用方会话 Map，防把渠道抖动钉死 30 天）。
 const SENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SENT_SWEEP_DELAY_MS = 2000;   // 清扫让位：首屏批量读先走完再扫
 let _sentSwept = false;   // SW 会话内清扫只跑一次（SW 常被唤醒重启，标志随会话重置即够密）
+// 清扫节奏：首次 SENT_TRANS_GET 只登记延后清扫，不就地跑整表游标——
+//   旧实现同 store 的 readwrite 全表事务会排在双语字幕首屏那批读事务前面，
+//   冷启动首次加载因此被整表扫描拖住（之后会话内才正常）。改为延后 + 分批
+//   （idbSentSweepChunk 每批数百行，批间让位），读路径永不被清扫堵死。
 function _sentSweepOnce() {
   if (_sentSwept) return;
   _sentSwept = true;
-  idbSentSweep(Date.now() - SENT_TTL_MS)
-    .then((n) => { if (n > 0) console.log('[VocabRadar][sw][' + _ts() + '] 句翻译缓存清扫: 删除过期 ' + n + ' 条'); })
-    .catch((e) => console.warn('[VocabRadar][sw][' + _ts() + '] 句翻译缓存清扫失败:', String(e.message || e)));
+  setTimeout(() => { _sentSweepLoop(Date.now() - SENT_TTL_MS); }, SENT_SWEEP_DELAY_MS);
+}
+async function _sentSweepLoop(cutoff) {
+  let total = 0;
+  try {
+    for (let i = 0; i < 100; i++) {
+      const r = await idbSentSweepChunk(cutoff, 500);
+      total += r.deleted;
+      if (!r.hasMore) break;
+      await new Promise((resolve) => setTimeout(resolve, 60));   // 批间让位，别连续占 store
+    }
+    if (total > 0) console.log('[VocabRadar][sw][' + _ts() + '] 句翻译缓存清扫: 删除过期 ' + total + ' 条');
+  } catch (e) {
+    console.warn('[VocabRadar][sw][' + _ts() + '] 句翻译缓存清扫失败:', String(e.message || e));
+  }
 }
 
 /** 句缓存批量读（SENT_TRANS_GET）：texts → hits 映射（仅未过期命中），过期行惰性删除 */

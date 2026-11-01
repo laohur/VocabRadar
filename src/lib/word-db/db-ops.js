@@ -478,21 +478,33 @@ export async function idbSentDelMany(keys) {
   });
 }
 
-/** 过期清扫（ts 早于 cutoff 的整行删除）→ 删除条数 */
-export async function idbSentSweep(cutoff) {
+/**
+ * 过期清扫（分批）：扫描至多 maxScan 行，删除 ts 早于 cutoff 的行。
+ * 为什么分批：s_sent 与词典同库，整表游标若在一条 readwrite 事务里跑到底，
+ *   同 store 的后续读事务只能排在它后面（双语字幕冷启动首屏批量读被整表清扫堵住）。
+ *   分批 + 上层让位可把单次锁窗压到几百行。
+ * @param {number} cutoff 过期时间基线（ts <= cutoff 即过期）
+ * @param {number} maxScan 单次最多扫描行数
+ * @returns {Promise<{deleted:number, hasMore:boolean}>} hasMore=本批打满，可能仍有剩余
+ */
+export async function idbSentSweepChunk(cutoff, maxScan = 500) {
   const db = await getDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(S_SENT, 'readwrite');
     const rq = tx.objectStore(S_SENT).openCursor();
-    let n = 0;
+    let deleted = 0;
+    let scanned = 0;
+    let more = false;
     rq.onsuccess = () => {
       const cur = rq.result;
-      if (!cur) return;
+      if (!cur) return;                    // 游标走完：事务自然收尾
+      scanned++;
       const rec = cur.value;
-      if (!rec || !(rec.ts > cutoff)) { cur.delete(); n++; }
+      if (!rec || !(rec.ts > cutoff)) { cur.delete(); deleted++; }
+      if (scanned >= maxScan) { more = true; return; }   // 打满即停，事务尽快收尾
       cur.continue();
     };
-    tx.oncomplete = () => resolve(n);
+    tx.oncomplete = () => resolve({ deleted, hasMore: more });
     tx.onerror = () => reject(tx.error);
   });
 }

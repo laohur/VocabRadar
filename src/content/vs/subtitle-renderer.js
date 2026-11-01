@@ -1072,15 +1072,19 @@ export function highlightCurrent(time, mode = 'follow', hintIdx = -1) {
   let idx = (Number.isInteger(hintIdx) && hintIdx >= 0) ? hintIdx : -1;
   if (idx === -1) {
     // 半开区间 [start,end)：边界时刻归下一行（首尾相接不再落前行）；
-    //   tailIdx 兜底：time 恰落在某行末端点（其后是非连续空隙）时保留该行
+    //   tailIdx 兜底：time 恰落在某行末端点（其后是非连续空隙）时保留该行。
+    //   第575次：改倒扫——数据源可能有行间重叠（backend 滚动 VTT 等），正扫
+    //   第一命中是最旧行、重叠期高亮滞后；倒扫取 start 最大（最新）命中行，
+    //   无重叠数据时行为与原正扫完全一致（tailIdx 语义同原"最后一个 start<=time 的行"）。
     let tailIdx = -1;
-    for (let i = 0; i < getSubtitlesRef().length; i++) {
-      const s = getSubtitlesRef()[i];
+    const subs = getSubtitlesRef();
+    for (let i = subs.length - 1; i >= 0; i--) {
+      const s = subs[i];
       if (!s || typeof s.start !== 'number' || typeof s.end !== 'number') continue;
       if (time >= s.start && time < s.end) { idx = i; break; }
-      if (time >= s.start) tailIdx = i;
+      if (time >= s.start && tailIdx === -1) tailIdx = i;
     }
-    if (idx === -1 && tailIdx >= 0 && time <= getSubtitlesRef()[tailIdx].end) {
+    if (idx === -1 && tailIdx >= 0 && time <= subs[tailIdx].end) {
       idx = tailIdx;
     }
   }

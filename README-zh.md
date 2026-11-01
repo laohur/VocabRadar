@@ -8,11 +8,9 @@
 
 ## 这是啥
 
-VocabRadar 是 Chrome / Edge / Firefox 的浏览器扩展。它扫描你正在看的视频或网页，根据词频判断你可能不认识的词并标注释义。支持 **110 种语言**。免注册、无账号，所有查询在本地进行，浏览记录不上传。
+VocabRadar 是 Chrome / Edge / Firefox 的浏览器扩展。它扫描你正在看的视频或网页，根据词频判断你可能不认识的词并标注释义。支持 **1000 种语言**，分三档数据——默认内置 43 种，中档 347 种，大档 1000 种（按需加载）。免注册、无账号，所有查询在本地进行，浏览记录不上传。
 
-支持的语言（110 种）：
-
-`af am ar arz as ast az azb ba be bew bg bn bo bs ca ce ceb ckb cs cy da de dv el en eo es et eu fa fi fil fr fy ga gl gmh gu ha he hi hr hu hy id ig is it ja ka kk km kn ko ku ky la lb lo lt lv mg mk ml mn mr ms mt my nb ne new nl nn no nrm oc or pa pl pnb ps pt ro ru sd sh si sk sl so sq sr sv sw ta te tg th tr tt ug uk ur uz vi war yi zh`
+支持的语言：**1000 种**，分三档——小档（43 种，内置）、中档（347 种）、大档（1000 种）；中/大档语言列表按需拉取，使用前校验（SHA-256）。
 
 ## 能干些啥
 

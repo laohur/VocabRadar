@@ -169,8 +169,15 @@ function injectOverlayStyles() {
 /* 字幕正文生词高亮（首次/后续配色复用 CSS 变量）。
  * 词块 deco 装饰线由 applyWordColorVars 按生词条目（textStyle）派生为三个变量
  * （同 wordDecl 口径：line/style/color 合成 shorthand + thickness + offset），
- * 无 deco 条目走缺省 none。 */
-#beaver-subtitle-overlay .beaver-overlay-subtitle .beaver-word {
+ * 无 deco 条目走缺省 none。
+ * 20261101（用户报障"引导页中视频叠加字幕的生词注释是黄色的，实际显示是绿色，
+ *   而且绿色看起来模糊"）：本类名原与网页文本提示的 .beaver-word 重名，而 th/core.js
+ *   注入的页面级规则（.beaver-word / .beaver-side-ann，全部带 !important 且无作用域）
+ *   会命中 overlay 内同名 span——页面文本样式的绿实底、内边距、圆角、字号、阴影
+ *   整套串进字幕词块，即使得词块变绿、发糊（引导页预览读第四栏 yellow-yellow 是黄字）。
+ *   改名 beaver-overlay-word / beaver-overlay-side-ann 后彻底隔离：页面规则不再命中，
+ *   词块外观只由本文件规则 + 第四栏条目变量决定（预览 = 真实渲染）。 */
+#beaver-subtitle-overlay .beaver-overlay-subtitle .beaver-overlay-word {
   display: inline-block;
   background: var(--beaver-first-bg, #2e6b43);
   color: var(--beaver-first-fg, #ffffff);
@@ -181,12 +188,12 @@ function injectOverlayStyles() {
   text-decoration-thickness: var(--beaver-word-deco-thickness, auto);
   text-underline-offset: var(--beaver-word-deco-offset, auto);
 }
-#beaver-subtitle-overlay .beaver-overlay-subtitle .beaver-word.later {
+#beaver-subtitle-overlay .beaver-overlay-subtitle .beaver-overlay-word.later {
   background: var(--beaver-later-bg, #2e6b43);
   color: var(--beaver-later-fg, #ffffff);
 }
 /* 侧邻注释：(释义) 行内，紧贴生词后（默认透明底白字，避免黑块） */
-#beaver-subtitle-overlay .beaver-overlay-subtitle .beaver-side-ann {
+#beaver-subtitle-overlay .beaver-overlay-subtitle .beaver-overlay-side-ann {
   display: inline;
   background: transparent;
   color: #ffffff;
@@ -316,26 +323,27 @@ function buildSubtitleStyleCss() {
   // 注释行样式规则（第四栏池 annstyle-{id}）——annDecl 输出过滤 font-size
   //  （池条目 12-15px 是侧栏语境，字幕注释行统一 0.9em 基准），词头加粗 600 与基础层一致。
   //  追加 word 规则（wordDecl 滤 font-size，同 annDecl 口径）消费 annstyle 条目的
-  //  wordBg/wordFg 等生词字段。选择器显式含 .beaver-word.later：基础层 .beaver-word.later
-  //  特异性与 annstyle word 规则平局时按源序兜底不可靠，.later 变体 (1,4,0) 稳胜。
+  //  wordBg/wordFg 等生词字段。选择器显式含 .beaver-overlay-word.later：基础层
+  //  该变体与 annstyle word 规则平局时按源序兜底不可靠，.later 变体 (1,4,0) 稳胜。
+  //  词块类名 20261101 改名（见上方基础 CSS 注释），与页面提示 .beaver-word 隔离。
   const annRules = POOL_STYLES
     .filter((s) => s.id)
     .map((s) => {
       const decl = annDecl(s).filter((d) => !d.startsWith('font-size')).join(';');
       // green-wave 的 wordFg:'inherit' 语义是"不动正文颜色"，但直出 color:inherit
-      //  会经 word 规则覆盖 .beaver-word.later 基础层颜色——此处过滤之。
+      //  会经 word 规则覆盖 .beaver-overlay-word.later 基础层颜色——此处过滤之。
       const wordDeclCss = wordDecl(s).filter((d) => !d.startsWith('font-size') && d !== 'color:inherit').join(';');
       if (!decl && !wordDeclCss) return '';
       const sel = '#beaver-subtitle-overlay.annstyle-' + s.id;
       return (decl
-        ? sel + ' .beaver-overlay-subtitle .beaver-side-ann,' +
+        ? sel + ' .beaver-overlay-subtitle .beaver-overlay-side-ann,' +
           sel + ' .beaver-overlay-ann-word,' +
           sel + ' .beaver-overlay-ann-trans{' + decl + ';}' +
           sel + ' .beaver-overlay-ann-word{font-weight:600;}'
         : '') +
         (wordDeclCss
-          ? sel + ' .beaver-overlay-subtitle .beaver-word,' +
-            sel + ' .beaver-overlay-subtitle .beaver-word.later{' + wordDeclCss + ';}'
+          ? sel + ' .beaver-overlay-subtitle .beaver-overlay-word,' +
+            sel + ' .beaver-overlay-subtitle .beaver-overlay-word.later{' + wordDeclCss + ';}'
           : '');
     })
     .filter(Boolean)
@@ -528,7 +536,7 @@ function buildSideAnnotationHtml(text, anns) {
     html += escapeHtml(text.slice(pos, m.start));
     const lower = m.word.toLowerCase();
     const ann = m.ann;
-    const cls = ann.isFirst === false ? 'beaver-word later' : 'beaver-word';
+    const cls = ann.isFirst === false ? 'beaver-overlay-word later' : 'beaver-overlay-word';
     html += '<span class="' + cls + '">' + escapeHtml(m.word) + '</span>';
     if (!usedWords.has(lower)) {
       usedWords.add(lower);
@@ -537,7 +545,7 @@ function buildSideAnnotationHtml(text, anns) {
         // 注释文本按模板拼装（{word}/{meaning} 变量，模板前后缀为字面量；
         //   侧邻只渲染释义段，{word} 变量丢弃——词本身已在高亮 span 中）
         const { pre, post } = splitAnnTemplate(_annTemplate);
-        html += '<span class="beaver-side-ann">' + escapeHtml(pre) + escapeHtml(trans) + escapeHtml(post) + '</span>';
+        html += '<span class="beaver-overlay-side-ann">' + escapeHtml(pre) + escapeHtml(trans) + escapeHtml(post) + '</span>';
       }
     }
     pos = m.end;
@@ -681,9 +689,13 @@ function applyAnns(subtitle, anns, annMode, subtitleEl, annEl) {
   }
 }
 
-/** 找当前时间对应的字幕条目 */
+/** 找当前时间对应的字幕条目
+ * 第575次：倒扫取最后命中行——数据源可能有行间重叠（backend yt-dlp 滚动 VTT、
+ *   未收敛的历史缓存等），正扫取第一命中的是最旧行，重叠期字幕滞后数秒；
+ *   倒扫选 start 最大（最新）的命中行，与画面 CC 口径一致。 */
 function findCurrentSubtitle(time) {
-  for (const s of _subtitles) {
+  for (let i = _subtitles.length - 1; i >= 0; i--) {
+    const s = _subtitles[i];
     if (time >= s.start && time <= s.end) return s;
   }
   return null;
@@ -793,9 +805,10 @@ export function startOverlay(video, subtitles, options = {}) {
         setVideoOverlayAnnStyle(nv === 'none' ? VANN_DEFAULT_STYLE : nv);
       }
       // 个性化/用户注释规则热更新（类名不变即时生效）；
-      // 生词条目（textStyle/个性化/用户表）变化同步重派生词块配色。
-      if (changes.annotationCustom || changes.annotationUserStyles || changes.textStyle) {
-        chrome.storage.local.get({ textStyle: ANN_DEFAULT_STYLE, annotationCustom: null, annotationUserStyles: [] }, (res) => {
+      // 生词词块配色与第四栏同源重派生（20261101：此前误读第一栏 textStyle，
+      //   引导页预览黄、视频里绿——改为 videoOverlayAnnStyle 热更即跟随）。
+      if (changes.videoOverlayAnnStyle || changes.annotationCustom || changes.annotationUserStyles) {
+        chrome.storage.local.get({ videoOverlayAnnStyle: VANN_DEFAULT_STYLE, annotationCustom: null, annotationUserStyles: [] }, (res) => {
           syncAnnCustomRules(res.annotationCustom, res.annotationUserStyles);
           applyWordColorVars(res);
         });
@@ -837,7 +850,9 @@ export function startOverlay(video, subtitles, options = {}) {
     //   （subtitleCustom）、注释样式（videoOverlayAnnStyle）、位置（subtitlePosition）。
     chrome.storage.local.get({ subtitleStyle: SUB_DEFAULT_STYLE, subtitlePosition: 'b15', subtitleCustom: null, videoOverlayAnnStyle: VANN_DEFAULT_STYLE, subtitleUserStyles: [], textStyle: ANN_DEFAULT_STYLE, annotationCustom: null, annotationUserStyles: [] }, (res) => {
       syncUserStyleRules(res.subtitleUserStyles);
-      applyWordColorVars(res);   // 字幕词块配色随生词条目派生
+      // 词块配色随**第四栏**（videoOverlayAnnStyle）派生——与引导页字幕预览
+      //   previewWordCss 同源（20261101：旧口径读第一栏 textStyle，预览黄/视频绿）
+      applyWordColorVars(res);
       setSubtitleStyle(res.subtitleStyle || SUB_DEFAULT_STYLE);
       // videoOverlayAnnStyle 读数清洗——池中 none 卡已删，残留 'none' 统一落
       //   VANN_DEFAULT_STYLE（与引导页口径一致）；subtitlePosition 的旧 't10'
@@ -986,8 +1001,9 @@ export function setMyWordsLists(newList, knownList) {
  * storage key: subtitleStyle（值=样式池 id，与 style-{id} 类对应）。
  * 旧 'none' 存量非法，入参处统一迁移为默认代指样式 SUB_DEFAULT_STYLE。
  * 样式校验：storage 中的 id 若已不在样式池（旧版本删过样式，旧选中值挂死类
- * → 回落黑底，用户看到"透明当黑色"），未知 id 优雅回落默认并写回 storage
- * 清理，杜绝死类；回落目标为常量 SUB_DEFAULT_STYLE（指针，版本变化才改值）。
+ * → 回落黑底，用户看到"透明当黑色"），未知 id 仅视觉回落默认、不写回 storage
+ * （20261031 裁定：样式键唯一写者收敛为引导页，见函数内注释）；回落目标为
+ * 常量 SUB_DEFAULT_STYLE（指针，版本变化才改值）。
  * @param {string} style 文字样式名（样式池 id；空值/旧 'none' 迁移为默认样式）
  */
 export function setSubtitleStyle(style) {
@@ -1002,11 +1018,13 @@ export function setSubtitleStyle(style) {
   // CSS 表动态生成，无法用 findStyle 校验，直接放行
   const isUserStyle = typeof id === 'string' && id.indexOf('user-') === 0;
   if (id !== 'custom' && !isUserStyle && !findStyle(SUBTITLE_TEXT_STYLES, id)) {
-    console.warn(`[VocabRadar][overlay] 字幕样式 "${id}" 已不存在，回退默认样式并清理 storage`);
+    // 未知 id 仅视觉回落默认，不写回 storage（20261031 裁定）：样式键唯一写者
+    //   收敛为引导页（其读取 sanitize 自带存量迁移，且引导页恒为当前构建）。
+    //   内容脚本可能是旧构建残留（MV3 重载扩展后已开视频页不自动重注入），
+    //   旧池遇到引导页新写的样式 id 会把设定覆盖回默认——正是"引导页样式设定
+    //   不起作用"的根因；残留构建只视觉回落，warn + 启动日志 BUILD_STAMP 供判别。
+    console.warn(`[VocabRadar][overlay] 字幕样式 "${id}" 本构建样式池不存在（旧构建残留？），仅视觉回退默认样式`);
     id = SUB_DEFAULT_STYLE;
-    try {
-      chrome.storage.local.set({ subtitleStyle: id });
-    } catch (e) { /* 清理失败忽略 */ }
   }
   _styleId = id;
   refreshActivePct();   // 切换样式即刷新字号百分比（随后 onTimeUpdate 经 updateOverlayPosition 落 px）
@@ -1027,18 +1045,30 @@ export function setSubtitleStyle(style) {
 }
 
 /**
- * 字幕正文生词词块配色按生词条目（textStyle）派生：条目显式字段 > 缺省
- * （绿底白字，与样式表钉住值一致），内联 setProperty 覆盖样式表本地钉住值
- * （钉住结构保留防页面变量泄漏）。与 th pickColors / ws / vs 同口径
- * （条目显式字段优先，根治"显示不变实际变"）。
+ * 字幕正文生词词块配色按**第四栏**条目（videoOverlayAnnStyle）派生：条目显式字段
+ * > 缺省（绿底白字，与样式表钉住值一致），内联 setProperty 覆盖样式表本地钉住值
+ * （钉住结构保留防页面变量泄漏）。
+ * 20261101（用户"引导页中视频叠加字幕的生词注释是黄色的，实际显示是绿色"）：
+ *   旧口径误读第一栏 textStyle（网页正文提示，默认 green-background 绿底），而引导页
+ *   字幕预览 previewWordCss 读的是第四栏 videoOverlayAnnStyle（默认 yellow-yellow 黄字）
+ *   ⇒ 预览黄、视频里绿。改为与预览同源，第四栏是词块配色唯一来源。
+ *   ann-custom / ann-user-* 需配自定义对象解析；对象缺失时回落 VANN_DEFAULT_STYLE
+ *   （不得经 resolveAnnEntry 的通用兜底——那是前三栏的 ANN_DEFAULT_STYLE 绿底）。
  * 词块 deco 装饰线同口径派生：条目 deco 字段（line/style/color/width/offset）
  * 合成三个变量，与 wordDecl 生成器同口径；无 deco 条目移除变量走样式表缺省
  * （text-decoration: none）。
- * @param {{textStyle?:string, annotationCustom?:object, annotationUserStyles?:Array}} s storage 子集
+ * @param {{videoOverlayAnnStyle?:string, annotationCustom?:object, annotationUserStyles?:Array}} s storage 子集
  */
 function applyWordColorVars(s) {
   if (!_overlay || !s) return;
-  const entry = resolveAnnEntry(s.textStyle, s.annotationCustom, s.annotationUserStyles);
+  const rawId = typeof s.videoOverlayAnnStyle === 'string' ? s.videoOverlayAnnStyle : '';
+  const styleId = (rawId && rawId !== 'none') ? rawId : VANN_DEFAULT_STYLE;
+  const isSpecial = (styleId === 'ann-custom') || (styleId.indexOf('ann-user-') === 0);
+  let entry = isSpecial
+    ? resolveAnnEntry(styleId, s.annotationCustom, s.annotationUserStyles)
+    : findStyle(POOL_STYLES, styleId);
+  // 特殊栏对象缺失 / 池内不存在 → 落第四栏默认代指（不落前三栏绿底）
+  if (!entry || (isSpecial && entry.id !== styleId)) entry = findStyle(POOL_STYLES, VANN_DEFAULT_STYLE);
   const firstBg = (entry && entry.wordBg !== undefined) ? entry.wordBg : '#2e6b43';
   const firstFg = (entry && entry.wordFg !== undefined) ? entry.wordFg : '#ffffff';
   _overlay.style.setProperty('--beaver-first-bg', firstBg);
@@ -1070,11 +1100,10 @@ export function setSubtitlePosition(posId) {
   // 未知 id 回落默认，用户选好的位置会无端跳回默认位。
   if (id === 't10') id = 'b90';
   if (subPosRatio(id) === null) {   // 非档位/滑轨 bNN 之外才视为脏值
-    console.warn(`[VocabRadar][overlay] 字幕位置 "${id}" 不合法（非档位/滑轨 bNN），回退默认位置并清理 storage`);
+    // 未知位置仅视觉回落 b15，不写回 storage（同 setSubtitleStyle：样式键唯一
+    //   写者收敛为引导页，旧构建残留不得覆盖引导页新设定）。
+    console.warn(`[VocabRadar][overlay] 字幕位置 "${id}" 本构建不合法（旧构建残留？），仅视觉回退默认位置`);
     id = 'b15';
-    try {
-      chrome.storage.local.set({ subtitlePosition: 'b15' });
-    } catch (e) { /* 清理失败忽略 */ }
   }
   _posId = id;
   if (_video && _enabled) onTimeUpdate();
@@ -1131,7 +1160,7 @@ export function syncAnnCustomRules(customObj, userList) {
   const rules = [];
   const pushEntry = (entry, id) => {
     // 与 buildSubtitleStyleCss annRules 同口径：custom/用户条目同样追加
-    //  word 规则（生词字段此前从未消费），选择器显式含 .beaver-word.later
+    //  word 规则（生词字段此前从未消费），选择器显式含 .beaver-overlay-word.later
     //  保特异性 (1,4,0) 稳胜基础层；wordDecl 滤 font-size。
     const decl = annDecl(entry).filter((d) => !d.startsWith('font-size')).join(';');
     // wordFg:'inherit' 直出 color:inherit 会覆盖基础层正文颜色——
@@ -1140,14 +1169,14 @@ export function syncAnnCustomRules(customObj, userList) {
     if (!decl && !wordDeclCss) return;
     const sel = '#beaver-subtitle-overlay.annstyle-' + id;
     if (decl) {
-      rules.push(sel + ' .beaver-overlay-subtitle .beaver-side-ann,' +
+      rules.push(sel + ' .beaver-overlay-subtitle .beaver-overlay-side-ann,' +
         sel + ' .beaver-overlay-ann-word,' +
         sel + ' .beaver-overlay-ann-trans{' + decl + ';}');
       rules.push(sel + ' .beaver-overlay-ann-word{font-weight:600;}');
     }
     if (wordDeclCss) {
-      rules.push(sel + ' .beaver-overlay-subtitle .beaver-word,' +
-        sel + ' .beaver-overlay-subtitle .beaver-word.later{' + wordDeclCss + ';}');
+      rules.push(sel + ' .beaver-overlay-subtitle .beaver-overlay-word,' +
+        sel + ' .beaver-overlay-subtitle .beaver-overlay-word.later{' + wordDeclCss + ';}');
     }
   };
   if (customObj && typeof customObj === 'object') {

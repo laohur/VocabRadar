@@ -343,8 +343,8 @@ makeResizable();
   } catch (e) { /* ignore */ }
 
   // 字幕样式选择集中在引导页；此处仅启动时恢复已保存的 overlay 字幕样式 class
-  //   （缺省值引用 SUB_DEFAULT_STYLE 常量；存量 'none' 由 applyOverlayStyleClass
-  //   内部回落常量并写盘迁移）。
+  //   （缺省值引用 SUB_DEFAULT_STYLE 常量；存量 'none'/未知 id 由
+  //   applyOverlayStyleClass 内部视觉回落常量，不写盘）。
   try {
     chrome.storage.local.get({ subtitleStyle: SUB_DEFAULT_STYLE }, (res) => {
       const saved = res.subtitleStyle || SUB_DEFAULT_STYLE;
@@ -1393,11 +1393,13 @@ function closeAllPopups() {
 // 文本侧栏与视频侧栏共用同一 overlay 样式：与 sidebar.js setSubtitleOverlayStyle
 //   同逻辑（清除 11 种 class + 加当前 class），类名列表由 SUBTITLE_STYLES 动态生成。
 // 样式校验：storage 中已被移除的样式 id（曾删 right-vertical/center-vertical）
-//   不再挂死类（挂死类 → 无对应 CSS → 回落黑底），未知 id 优雅回退默认样式并清理 storage。
+//   不再挂死类（挂死类 → 无对应 CSS → 回落黑底），未知 id 仅视觉回退默认样式、
+//   不写回 storage（20261031 裁定：样式键唯一写者收敛为引导页，防旧构建残留
+//   覆盖引导页新设定，同 subtitle-overlay.setSubtitleStyle）。
 // 字幕样式为"文字样式×位置样式"两维；overlay 元素由 subtitle-overlay.js 管理
 //   （位置按 subtitlePosition 内联计算），本函数只同步文字样式类。
 // 'none' 哨兵非法已全清——缺省/未知 id 一律回落 SUB_DEFAULT_STYLE 常量
-//   （styles.js 唯一真源）；未知 id 回落时写盘完成存量迁移。
+//   （styles.js 唯一真源）；存量迁移由引导页读取 sanitize 承担（恒为当前构建）。
 function applyOverlayStyleClass(style) {
   const overlay = document.getElementById('beaver-subtitle-overlay');
   if (!overlay) return;
@@ -1405,11 +1407,8 @@ function applyOverlayStyleClass(style) {
   overlay.classList.remove(...styleClasses);
   let id = style || SUB_DEFAULT_STYLE;
   if (!findStyle(SUBTITLE_TEXT_STYLES, id)) {
-    console.warn(`[VocabRadar][web-sidebar] 字幕样式 "${id}" 已不存在，回退默认样式并清理 storage`);
+    console.warn(`[VocabRadar][web-sidebar] 字幕样式 "${id}" 本构建样式池不存在（旧构建残留？），仅视觉回退默认样式`);
     id = SUB_DEFAULT_STYLE;
-    try {
-      chrome.storage.local.set({ subtitleStyle: SUB_DEFAULT_STYLE });
-    } catch (e) { /* 清理失败忽略 */ }
   }
   overlay.classList.add('style-' + id);
 }

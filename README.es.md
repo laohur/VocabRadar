@@ -8,8 +8,10 @@ Descubre y aprende palabras nuevas en vídeos y en páginas web.
 
 VocabRadar es una extensión de navegador (Chrome / Edge / Firefox) para aprender
 vocabulario. Señala las palabras que probablemente no conoces —según la
-frecuencia de uso— y muestra su significado al momento. **42 idiomas**.
-Sin registro, sin cuenta; todo se consulta en local.
+frecuencia de uso— y muestra su significado al momento. **1000 idiomas** en tres
+niveles de datos: 43 integrados por defecto, 347 en el nivel medio y 1000 en el
+nivel grande (se cargan bajo demanda). Sin registro, sin cuenta; todo se consulta
+en local.
 
 Funciones: palabras nuevas en vídeos (Bilibili / YouTube) y en cualquier página
 web, subtítulos con notas, transcripción local (varios motores) y OCR con la app

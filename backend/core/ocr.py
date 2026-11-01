@@ -40,7 +40,7 @@ class OcrEngine:
         self._lock = threading.Lock()
         self._starting = False         # 加载互斥标志（同 llm_engine/asr）
         # 手动停机标志（仅 rapidocr 生效）；从 config <ocr>.stopped 恢复：
-        # 默认 True（默认全关），重启后仍尊重用户设定
+        # 默认 False（默认随用随拉，20261101 裁定），仅管理页显式关停持久化 true 拦截
         self._manual_stop = bool(self.cfg.get("stopped"))
         self._last_used = 0.0
         if self.mode == "on-demand":
@@ -133,7 +133,7 @@ class OcrEngine:
         with self._lock:
             if force:
                 self._manual_stop = False
-                config.set_engine_stopped("ocr", False)  # 持久化用户启动设定（stopped:false）
+                config.set_engine_stopped("ocr", False)  # 解除持久化关停（移除键回落默认随用随拉）
             elif self._manual_stop:
                 raise RuntimeError("OCR 引擎已手动停机，请到管理页重新启动")
             if self._engine is not None and self._engine_loaded == engine:
@@ -186,4 +186,4 @@ class OcrEngine:
                 raise RuntimeError("OCR 引擎正在加载中，请稍候再关停")
             self._manual_stop = True  # 业务请求不再自动重新加载
             self._release()
-        config.set_engine_stopped("ocr", True)  # 持久化主动关停（移除键回落默认停机）
+        config.set_engine_stopped("ocr", True)  # 持久化主动关停（写 true 拦截自动拉起）

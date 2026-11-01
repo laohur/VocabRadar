@@ -10,13 +10,14 @@ Companion site: <https://vocabradar.com>
 
 VocabRadar is a browser extension for Chrome / Edge / Firefox. It scans what you
 are watching or reading, flags the words you probably don't know — judged by
-word frequency — and shows their meanings on the spot. **110 languages**
-supported. No sign-up, no account; lookups run locally and your browsing is
-never uploaded.
+word frequency — and shows their meanings on the spot. **1000 languages**
+supported, in three data tiers — 43 built in by default, 347 in the middle tier,
+1000 in the large tier (loaded on demand). No sign-up, no account; lookups run
+locally and your browsing is never uploaded.
 
-Supported languages (110):
-
-`af am ar arz as ast az azb ba be bew bg bn bo bs ca ce ceb ckb cs cy da de dv el en eo es et eu fa fi fil fr fy ga gl gmh gu ha he hi hr hu hy id ig is it ja ka kk km kn ko ku ky la lb lo lt lv mg mk ml mn mr ms mt my nb ne new nl nn no nrm oc or pa pl pnb ps pt ro ru sd sh si sk sl so sq sr sv sw ta te tg th tr tt ug uk ur uz vi war yi zh`
+Supported languages: **1000**, in three tiers — `small` (43, built in), `middle`
+(347) and `large` (1000); the middle and large lists are fetched on demand and
+verified (SHA-256) before use.
 
 ## What it can do
 

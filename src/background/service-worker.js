@@ -7,7 +7,7 @@
 //   sw/translate.js      翻译编排（9 渠道串行 + 网站桥接快路径）；渠道实现在 translate-channels.js
 //   sw/offscreen.js      offscreen / Firefox 回退 iframe 宿主生命周期 + PING 探针
 //   sw/llm.js            LLM 对话（非流式/流式）+ ASR/OCR 引擎配置 + Port 通道注册
-//   sw/ocr.js            图片入口缩放 + LLM 视觉识别
+//   sw/ocr.js            图片入口缩放 + OCR 引擎分流（本地后端专门 OCR / LLM 视觉）
 //   sw/asr.js            分片/整段在线转写
 //   sw/parse-material.js PARSE_MATERIAL 分流（link/image/asr/document/llm/translation）
 //   sw/backend.js        网络代理（字幕 / ASR 任务 / 词典 / 正文 / kuromoji）
@@ -17,7 +17,9 @@
 //   sw/router.js         onMessage 消息路由（唯一分发点）
 //   sw/lifecycle.js      onInstalled/onStartup/action 点击 + 存量规则迁移
 // ASR/OCR 一律走在线引擎：分片 ASR_AUDIO_SEGMENT → handleSegmentByLlm，整段 ASR_LLM_FILE，
-//   OCR → handleOcrByLlm（引擎 provider 默认 local-backend）。offscreen document 仍保留
+//   OCR → handleOcrRecognize（provider=local-backend 走后端专门 OCR /api/ocr，引擎由
+//   后端管理页 #ocr 设定；其余 LLM 视觉，provider 默认 official-backend）。offscreen
+//   document 仍保留
 //   （AUDIO_DECODE/EXTRACT_TEXT 两类非模型能力 + PING 探针；PARSE_DOC 已随
 //   第561次八轮 EPUB/文档解析移除）。
 // ASR 任务代理：content script 受页面 CSP 不能直连 backend，经 SW 调

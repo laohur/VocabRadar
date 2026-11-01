@@ -1,14 +1,18 @@
 // =============================================================================
-// SW OCR（LLM 视觉识别）
-// 职责：图片入口统一缩放（handleOcrRecognize，全部 OCR 调用的收口）+
-//   LLM 视觉单次请求（llmVisionOnce，镜像 llmChatOnce 的 URL/头/解析）。
-// OCR 一律走 LLM 视觉（用户裁定"扩展不再保留这两个模型"）；引擎 provider 默认
-//   official-backend（官网登录态鉴权，20261027 用户裁定"默认 ocr 用官方后端"）。
+// SW OCR（OCR 路由：本地后端专门 OCR / LLM 视觉）
+// 职责：图片入口统一缩放（handleOcrRecognize，全部 OCR 调用的收口）+ 引擎分流：
+//   - provider=local-backend → 后端专门 OCR 端点 POST /api/ocr（引擎 rapidocr/VLM
+//     由后端管理页 #ocr 设定决定，扩展不传 engine 不越权——20261101 用户裁定
+//     "他设定的是啥就是啥"；"扩展端不再保留 OCR 模型"的旧裁定不变）；
+//   - 其余 provider → LLM 视觉单次请求（llmVisionOnce，镜像 llmChatOnce 的
+//     URL/头/解析）；provider 默认 official-backend（官网登录态鉴权，
+//     20261027 用户裁定"默认 ocr 用官方后端"）。
 // =============================================================================
 import { downscaleImageDataUrl } from '../../lib/image-downscale.js';
 import { _ts, log } from './log.js';
 import { resolveLlmEngineCfg } from './llm.js';
 import { getValidAccessToken } from './auth.js';
+import { BACKEND_BASE_DEFAULT } from './backend.js';
 // 引导类错误（API Key/Base URL/模型名未配置）随 UI 语言（20261014）；
 //   纯技术类错误按第二百三十九次裁定固定英文。
 import { t, initLang } from '../../lib/i18n.js';
@@ -35,7 +39,50 @@ export async function handleOcrRecognize(imageDataUrl, lang) {
     log('[VocabRadar][sw][' + _ts() + '] OCR 图片缩放跳过（原图直送）: ' + ds.error);
   }
   imageDataUrl = ds.dataUrl;
+  // 引擎分流（20261101 用户裁定）：local-backend 走后端专门 OCR（管理页 #ocr
+  //   设定是啥就是啥），其余走 LLM 视觉。cfg 只为分流读一次，复用下方各路径。
+  const cfg = await resolveLlmEngineCfg('ocr');
+  if (cfg.provider === 'local-backend') {
+    return handleOcrByBackend(imageDataUrl);
+  }
   return handleOcrByLlm(imageDataUrl, lang);
+}
+
+// 本地后端专门 OCR：POST {BACKEND_BASE_DEFAULT}/api/ocr {image: dataURL} → {ok, text}。
+// 引擎（rapidocr / VLM）由后端管理页 #ocr 的设定（cfg.ocr.engine）决定，请求**不带**
+//   engine 字段（扩展不越权）；后端错误 message 如实透传（如"LLM 引擎已手动停机，
+//   请到管理页…"——用户到管理页处理即可，无需本端翻译转述）。
+async function handleOcrByBackend(imageDataUrl) {
+  try {
+    const resp = await fetch(BACKEND_BASE_DEFAULT + '/api/ocr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify({ image: imageDataUrl })
+    });
+    const raw = await resp.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { /* 非 JSON 走下方 HTTP 错误分支 */ }
+    if (!resp.ok || !data || data.ok !== true) {
+      const msg = (data && (data.message || data.error))
+        || ('HTTP ' + resp.status + ' ' + raw.slice(0, 300));
+      log('[VocabRadar][sw][' + _ts() + '] OCR(backend) 失败: ' + msg);
+      return { ok: false, error: 'OCR(backend): ' + msg };
+    }
+    // 无文字也是合法结果（text=""）：上层按"未识别到文字"提示，不算失败
+    return { ok: true, text: String(data.text || '') };
+  } catch (e) {
+    // 网络层失败如实报因（同 llmVisionOnce 口径）：本地后端没启动时 Chrome 抛
+    //   TypeError("Failed to fetch")，不点名用户无从下手
+    await initLang();
+    const msg = String((e && e.message) || e);
+    const cause = e && e.cause ? String((e.cause && e.cause.message) || e.cause) : '';
+    if (msg.includes('Failed to fetch')) {
+      return { ok: false, error: t('sw.ocrBackendDown', { reason: cause || 'connection refused' }) };
+    }
+    return { ok: false, error: cause ? msg + ' (' + cause + ')' : msg };
+  }
 }
 
 export async function handleOcrByLlm(imageDataUrl, lang) {

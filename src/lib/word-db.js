@@ -42,5 +42,5 @@ export {
 } from './word-db/sw-channel.js';
 // 第570次：句翻译缓存原语（s_sent 哑 KV，SW 侧管理方 sw/translate.js handleSentTrans* 消费）
 export {
-  idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweep
+  idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweepChunk
 } from './word-db/db-ops.js';

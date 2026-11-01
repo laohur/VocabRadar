@@ -20,6 +20,7 @@
 import { fetchBilingualTrans } from './bilingual-trans.js';
 import { estimateOffset, prepareSecondary, pairSecondaryText } from './subtitle/bilingual-align.js';
 import { fetchYouTubeSecondarySubtitles, fetchBilibiliSecondarySubtitles } from './subtitle/index.js';
+import { isLengthRatioBad } from './runaway.js';
 
 const PRIME_WAIT_MS = 5000;      // 单行等待第二轨就绪上限：超时该行先走实时翻译
 const PRIME_TIMEOUT_MS = 20000;  // 第二轨发现+下载总闸：超时判 failed（负缓存）
@@ -165,7 +166,12 @@ export async function fetchBilingualLine(cue, mainCues) {
       const hit = pairSecondaryText(cue, st.prepared);
       // 同文视为未命中（退化场景：站上第二轨恰=当前主显轨，如 B站仅中文轨时）——
       //   不重复显示原文，交给兜底口径处理（兜底同文时其内部判 null 不出行）。
-      if (hit && hit.toLowerCase() !== text.trim().toLowerCase()) return hit;
+      // 第574次：配对结果过长度比值带闸（主行 ASR 长段与副轨短句时间重叠错配，
+      //   整段只配到开头一小句译文）——判废不采纳，落实时翻译兜底补正。
+      //   只判比值带不判复读（isRunawayText 规①②④）：字幕原文自身复读不罕见。
+      if (hit && hit.toLowerCase() !== text.trim().toLowerCase() && !isLengthRatioBad(hit, text)) {
+        return hit;
+      }
     }
   } catch (e) {
     console.warn('[VocabRadar][bilingual-track] 第二行取数异常，转实时翻译:', e && e.message);
