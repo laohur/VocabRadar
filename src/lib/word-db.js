@@ -44,3 +44,7 @@ export {
 export {
   idbSentGetMany, idbSentPutMany, idbSentDelMany, idbSentSweepChunk
 } from './word-db/db-ops.js';
+// 第584次：字幕缓存原语（sub_cache 哑 KV，SW 侧管理方 sw/sub-cache.js handleSubCache* 消费）
+export {
+  idbSubGet, idbSubPutMany, idbSubDelMany, idbSubCount, idbSubEvictOldest, idbSubSweepChunk
+} from './word-db/db-ops.js';

@@ -38,7 +38,7 @@ import { initSubs, disposeSubs, autoImportOnce } from './subs-library-ui.js';
 // 渠道状态行模块 ch-health.js（状态拉取/渲染独立成模块，控制本文件行数）
 import { initChHealth, refreshChHealth } from './ch-health.js';
 // 对话大模型来源预置表（与后台共用同一份，避免地址/模型名两处不一致）
-// LLM_FORMAT_GROUPS：下拉按 API 格式 <optgroup> 分组（免费直连 / 河狸后端 / OpenAI Chat
+// LLM_FORMAT_GROUPS：下拉按 API 格式 <optgroup> 分组（河狸后端 / OpenAI Chat
 //   Completion 格式 / Anthropic Messages 格式），让"要不要账号"一眼可辨
 import {
   LLM_PROVIDERS, LLM_FORMAT_GROUPS, LLM_DEFAULT_PROVIDER, CHAT_WORD_PROMPT, CHAT_VIDEO_SIDEBAR_PROMPT, CHAT_TEXT_SIDEBAR_PROMPT, LLM_TRANSLATE_PROMPT, getProvider
@@ -551,8 +551,8 @@ function renderAll(res) {
   updateRankMaxMin(); // 上界 spinner 起步值随动下界
   refreshRankMaxPlaceholder();
   $('annotateOov').checked = !!res.annotateOov;
-  // ASR/OCR 不启用免费直连组：旧 storage 残留 free 组 id 经组校验显式回退默认并写回
-  //   （free 组恢复后 getProvider 不再将其归一化，须自行校验；对话 LLM 无此限制）
+  // free 组已裁撤（第445次 ASR/OCR、第577次对话 LLM 同口径）：旧 storage 残留 free 组
+  //   id 经 getProvider 未知 id 回退默认来源并写回，三行（ASR/OCR/对话）同机制
   // ASR API 细项回填（模型名保留 whisper-1 兜底）
   const asrAllowed = ['backend', 'openai'];
   const _asrP = getProvider(res.asrLlmProvider);
@@ -664,14 +664,14 @@ function renderAll(res) {
 }
 
 /**
- * 渲染对话模型来源下拉：按 API 格式 <optgroup> 分组（免费直连 / 河狸后端 / OpenAI Chat
+ * 渲染对话模型来源下拉：按 API 格式 <optgroup> 分组（河狸后端 / OpenAI Chat
  *   Completion 格式 / Anthropic Messages 格式），选项文案跟随界面语言；
  *   未知/残留 id 由 getProvider 回退默认来源。
  * @param {string} id 当前选中的来源 id
  */
 // 引擎 LLM 配置的 Provider 选择渲染（通用版，供 ASR/OCR 复用）：
 //   过滤支持 group 字段（provider 可归入与 format 不同的显示组，如河狸后端组）；
-//   第 3 参 allowedGroups 裁剪显示组（ASR 裁 anthropic、ASR/OCR 都裁 free）
+//   第 3 参 allowedGroups 裁剪显示组（ASR 裁 anthropic；free 组已裁撤无需再裁）
 function renderEngineProviderSelect(sel, selected, allowedGroups) {
   if (!sel) return;
   sel.innerHTML = '';
@@ -714,7 +714,7 @@ function renderLlmProviderSelect(id) {
 
 /**
  * 同步来源相关的提示信息：输入框 placeholder 显示该来源的预置地址/模型。
- * 免 Key 来源（free 免费直连 / noKey 本地后端）不隐藏 Key 框（形制统一），
+ * 免 Key 来源（noKey 本地后端）不隐藏 Key 框（形制统一），
  *   占位符显示 no need 提示无需填写。
  * @param {string} id 来源 id
  */
@@ -725,7 +725,7 @@ function applyLlmProviderHints(id) {
   const key = $('llmApiKey');
   if (base) base.placeholder = p.baseUrl || 'https://your-endpoint/v1';
   if (model) model.placeholder = p.model || 'model-name';
-  if (key) key.placeholder = (p.noKey || p.format === 'free') ? 'no need' : (p.authLogin ? 'login' : 'sk-...');
+  if (key) key.placeholder = p.noKey ? 'no need' : (p.authLogin ? 'login' : 'sk-...');
 }
 
 // 服务连通探测：检测单位是服务（当前选中的 provider），不是模型。backend 组探
@@ -810,14 +810,14 @@ async function detectService(kind) {
   } else if ((p.group || '') === 'backend' || p.format === 'backend') {
     // backend 组探健康端点（baseUrl 去 /v1）
     res = await probeServiceUrl(base.replace(/\/v1$/i, '') + '/api/health');
-  } else if (!p.noKey && p.format !== 'free' && !apiKey) {
-    // 需 Key 的格式无 Key：直接 ×，不发请求（free 免费直连 / noKey 本地后端不要求 Key）
+  } else if (!p.noKey && !apiKey) {
+    // 需 Key 的格式无 Key：直接 ×，不发请求（noKey 本地后端不要求 Key）
     res = { ok: false, error: 'missing-key', ms: 0 };
   } else {
-    // 有 Key 带鉴权头探测（探 models 端点）；Key 错误即 401 ×，如实反映；free 不带鉴权头
+    // 有 Key 带鉴权头探测（探 models 端点）；Key 错误即 401 ×，如实反映
     const headers = isAnthropic
       ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
-      : (p.format === 'free' ? {} : { 'Authorization': 'Bearer ' + apiKey });
+      : { 'Authorization': 'Bearer ' + apiKey };
     res = await probeServiceUrl(base + (isAnthropic ? '/v1/models' : '/models'), headers);
   }
   renderDetectResult(span, res);

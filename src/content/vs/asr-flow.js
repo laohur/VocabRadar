@@ -44,6 +44,7 @@ import {
 let _asrUnsub = null;        // ASR 字幕回调取消订阅
 let _videoKey = '';          // 当前视频缓存 key（URL-based）
 let _lastAsrCacheCoverage = 0; // 上次 ASR 缓存的覆盖率（避免重复加载时重新计算）
+let _toggleStarting = false; // toggleASR 启动支路同步重入闸（第585次：并发双触发双双过 isASRActive 闸 → 双 job）
 
 // === ASR 识别：切换开关（预识别架构，与普通字幕同源处理） ===
 // 预识别方案：backend job 单路径（此前的 B站下载管线与 captureStream 回退已删除）。
@@ -60,6 +61,26 @@ export async function toggleASR(clickX, clickY) {
     stopASRInternal();
     return;
   }
+  // 第585次（B站双 startASR 根因治理）：启动链有多个 await（云端共享查询/覆盖率查询），
+  //   setAsrActive(true) 在链尾才置位——两条触发路径（controller selectASRTrackAndContinue
+  //   与 setTracks ASR 轨道分支，均先异步查覆盖率）并发到达时各自通过 isASRActive() 闸，
+  //   双双 startASR 提交两个 job（用户实测：双 startASR 相隔 3ms、双 job-submitted、
+  //   双 gate、三次缓存写入）。同步重入闸：启动一经开始，后续并发触发一律忽略
+  //   （防抖收敛点；停止支路不设闸，闸只罩启动）。
+  if (_toggleStarting) {
+    log('toggleASR: 启动进行中，忽略并发重复触发');
+    return;
+  }
+  _toggleStarting = true;
+  try {
+    await toggleASRStart(clickX, clickY);
+  } finally {
+    _toggleStarting = false;
+  }
+}
+
+/** toggleASR 启动支路（第585次拆出：函数体原样迁移，仅供同步重入闸包裹调用） */
+async function toggleASRStart(clickX, clickY) {
   // 启动
   const v = getActiveVideo();
   if (!v) {

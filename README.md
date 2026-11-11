@@ -41,8 +41,8 @@ verified (SHA-256) before use.
   the engine in the companion app); OCR reads the text in the current video
   frame (burned-in subtitles, slides) through the companion app or your own
   OpenAI / Anthropic-compatible key. Everything else works without it.
-- **AI chat** — a built-in chat panel works with free models, or with your own
-  OpenAI / Anthropic-compatible key.
+- **AI chat** — a built-in chat panel works with the local companion app's
+  models, the VocabRadar backend, or your own OpenAI / Anthropic-compatible key.
 - **Optional local companion app** — a small Python service on
   `127.0.0.1:7777` that you run yourself: local LLM chat, transcription, OCR,
   offline translation (local Hy-MT2 / LMT-60 models) and media/subtitle

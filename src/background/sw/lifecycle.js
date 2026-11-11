@@ -1,10 +1,12 @@
 // =============================================================================
 // SW 生命周期
 // 职责：onInstalled（词典初始化 + 默认设置写入 + 存量规则迁移 + 版本清 IDB +
-//   打开引导页）、onStartup、工具栏图标点击、Deactivate 存量规则 V1/V2 迁移。
-// 顶层副作用：两个迁移 IIFE（标记防重入，SW 每次唤醒先查标记早退，幂等近零开销）。
+//   打开引导页）、onStartup、工具栏图标点击、Deactivate 存量规则 V1/V2 迁移、
+//   字幕缓存迁移（第584次：asr_cache_*/ocr_cache_* → sub_cache store + 清扫
+//   legacy projCache*，治 storage.local 塞满配额）。
+// 顶层副作用：三个迁移 IIFE（标记防重入，SW 每次唤醒先查标记早退，幂等近零开销）。
 // =============================================================================
-import { clearAll as clearIdbAll } from '../../lib/word-db.js';
+import { clearAll as clearIdbAll, idbSubPutMany } from '../../lib/word-db.js';
 import { ensureReady } from '../../lib/dictionary.js';
 import { _ts, log } from './log.js';
 import { DEFAULT_SETTINGS, applyConfigDefaults } from './settings.js';
@@ -101,6 +103,52 @@ chrome.runtime.onInstalled.addListener((details) => {
     chrome.storage.local.set({ deactivateRulesMigratedV2: true });
   } catch (e) {
     console.warn('[VocabRadar][sw] Deactivate 规则 V2 迁移失败（不置位，下次唤醒重试）:', e);
+  }
+})();
+
+// 字幕缓存迁移（第584次）：ASR/OCR 字幕缓存从 chrome.storage.local 迁 beaver-dict
+//   sub_cache store（管理方 sw/sub-cache.js，30 天过期+条数上限淘汰），并清扫遗留
+//   asr_cache_*/ocr_cache_*/projCache*（含旧单键 blob 'projCache' 与每语言
+//   'projCache:<lang>'，B：local 投影缓存退役）——第584次用户日志诊断实锤：这些键无淘汰
+//   塞满 storage.local 10MB 配额，quota 写失败 + 单键读取 44s 病态化（"许久无反应"
+//   主因）。幂等：标记防重入；中途 SW 被杀下次唤醒重跑（重迁=同键覆盖，重删=无操作）。
+//   get(null) 在病态存储上可能偏慢，fire-and-forget 不阻塞启动，耗时如实打点。
+(async () => {
+  try {
+    const done = await new Promise((resolve) => {
+      try { chrome.storage.local.get('subCacheMigratedV1', (res) => resolve(res && res.subCacheMigratedV1 === true)); } catch (_) { resolve(true); }
+    });
+    if (done) return;
+    const t0 = Date.now();
+    const all = await new Promise((resolve, reject) => {
+      try { chrome.storage.local.get(null, (r) => { const e = chrome.runtime.lastError; e ? reject(e) : resolve(r || {}); }); } catch (e) { reject(e); }
+    });
+    const subRecs = [];
+    const legacyKeys = [];
+    let nAsr = 0;
+    let nOcr = 0;
+    let nProj = 0;
+    for (const k of Object.keys(all)) {
+      if (k.indexOf('asr_cache_') === 0 && all[k]) {
+        subRecs.push({ k: 'asr|' + k.slice('asr_cache_'.length), kind: 'asr', vid: k.slice('asr_cache_'.length), v: all[k], ts: Date.now() });
+        legacyKeys.push(k); nAsr++;
+      } else if (k.indexOf('ocr_cache_') === 0 && all[k]) {
+        subRecs.push({ k: 'ocr|' + k.slice('ocr_cache_'.length), kind: 'ocr', vid: k.slice('ocr_cache_'.length), v: all[k], ts: Date.now() });
+        legacyKeys.push(k); nOcr++;
+      } else if (k.indexOf('projCache') === 0) {
+        legacyKeys.push(k); nProj++;   // 投影可由 IDB 复取（扫库重建），直接删不迁移
+      }
+    }
+    if (subRecs.length) await idbSubPutMany(subRecs);
+    if (legacyKeys.length) {
+      await new Promise((resolve, reject) => {
+        try { chrome.storage.local.remove(legacyKeys, () => { const e = chrome.runtime.lastError; e ? reject(e) : resolve(); }); } catch (e) { reject(e); }
+      });
+    }
+    chrome.storage.local.set({ subCacheMigratedV1: true });
+    console.log(`[VocabRadar][sw][${_ts()}] [init] 字幕缓存迁移完成: asr ${nAsr} + ocr ${nOcr} 条入 sub_cache，清扫 projCache* ${nProj} 键，storage.local 释放 ${legacyKeys.length + nProj} 键（${Date.now() - t0}ms）`);
+  } catch (e) {
+    console.warn('[VocabRadar][sw] 字幕缓存迁移失败（不置位，下次唤醒重试）:', e);
   }
 })();
 

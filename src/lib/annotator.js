@@ -7,7 +7,7 @@
 //   - lookupWord 统一返回 pending=true（释义待异步获取），由调用方决定阻塞/非阻塞模式
 //   - getAnnotations 中"词典命中"和"表外"分支合并为统一的异步翻译流程
 
-import { lookup, lookupWithLemmatizer, getLearnLang, setQuietBatch, isLoaded } from './dictionary.js';
+import { lookup, lookupWithLemmatizer, getLearnLang, setQuietBatch, isLoaded, isMeaningLangWord } from './dictionary.js';
 // 第一百九十九次：hasCachedLemma 守卫已删除（自败守卫，见 getAnnotationsInner 内注释）
 import { extractWords } from './tokenizer.js';
 import { translate, getMeaningLang, targetScriptOk } from './translator.js';
@@ -167,6 +167,10 @@ export function lookupWord(word, threshold = 0) {
   const entry = lookup(word);
   // 生词命中（词形或词条原形）→ 绕过词频上下界强制标注
   const fresh = _newWords.has(word) || (entry && entry.lemma && _newWords.has(entry.lemma));
+  // 第581次（用户裁定"扫描生词的时候，剔除释义语言表"）：释义语言词表命中 →
+  //   学习语言文本里的词若释义语言里也有，用户本就认识，不算生词。
+  //   My Words 生词标记（fresh）优先放行；词表未就绪时放行（懒装载中）。
+  if (!fresh && isMeaningLangWord(word)) return null;
   // 词典命中且 rank 在阈值范围内（>下界 且 <=上界）；生词表命中则无视范围
   if (entry && typeof entry.rank === 'number' && isFinite(entry.rank)
       && (fresh || (entry.rank > threshold && entry.rank <= _rankMax))) {
@@ -216,6 +220,10 @@ export function isSameForm(word, translation) {
   if (!w || !t) return false;
   return w === t || w.includes(t) || t.includes(w);
 }
+// 反思（第581次）：第580次同语言释义判定 isSameLangDef（假名指纹+学习语言词表反查）
+//   已整体废弃——用户裁定"判定过于复杂，应当简单普世，扫描生词的时候，剔除释义语言表"。
+//   改为扫描期源头剔除：生词认定各入口经 isMeaningLangWord（dictionary/query.js）判
+//   释义语言词表命中即不算生词（学习语言≠释义语言才判；My Words 生词标记仍优先放行）。
 
 /**
  * 对一条字幕文本提取注解
@@ -348,6 +356,8 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
     const tags = Array.isArray(rec.tags) ? rec.tags : [];
     const _mw = myWordsHit(word, lemma);
     if (_mw.known) return skip();
+    // 第581次：释义语言词表剔除（My Words 生词标记优先；词表未就绪时放行）
+    if (!_mw.fresh && isMeaningLangWord(word)) return skip();
     if (rank !== null && typeof rank === 'number' && isFinite(rank)
         && !_mw.fresh && (rank <= threshold || rank > _rankMax)) return skip();
     const meaningLang = getMeaningLang();
@@ -503,6 +513,15 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
       incScalar(stats, 'highFreq');
       if (diagIdx >= 0) _diag[diagIdx] += ':熟词跳过';
       return; // 第369次：原循环 continue，processWord 内改 return（跳过本词）
+    }
+    // 第581次（用户裁定"扫描生词的时候，剔除释义语言表"）：释义语言词表命中 →
+    //   学习语言文本里的词若释义语言里也有，用户本就认识，不算生词。
+    //   My Words 生词标记（fresh）优先放行；词表未就绪时放行（懒装载中，如实不遮蔽）。
+    //   跳过账复用 highFreq 通道，诊断串单独标 ':释义语言剔除' 便于观察剔除量。
+    if (!_mw.fresh && isMeaningLangWord(word)) {
+      incScalar(stats, 'highFreq');
+      if (diagIdx >= 0) _diag[diagIdx] += ':释义语言剔除';
+      return; // 第369次：原循环 continue，processWord 内改 return
     }
     if (rank !== null && typeof rank === 'number' && isFinite(rank)
         && !_mw.fresh && (rank <= threshold || rank > _rankMax)) {

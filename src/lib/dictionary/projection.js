@@ -154,7 +154,7 @@ export async function _loadDict(lang) {
           window.__beaverSwTiming.ranks = _rd;
         }
         const _o = _rd.idbDetail || {};
-        console.log(`[VocabRadar][dictionary][${_ts()}] ranks 投影 SW 账: 源=${_rd.src} 总${(_rd.ms && _rd.ms.total) || '?'}ms ｜ local读 ${(_rd.ms && _rd.ms.localRead) || 0}ms ｜ meta对账 ${(_rd.ms && _rd.ms.meta) || 0}ms ｜ IDB ${(_rd.ms && _rd.ms.idb) || 0}ms`
+        console.log(`[VocabRadar][dictionary][${_ts()}] ranks 投影 SW 账: 源=${_rd.src} 总${(_rd.ms && _rd.ms.total) || '?'}ms ｜ meta对账 ${(_rd.ms && _rd.ms.meta) || 0}ms ｜ IDB ${(_rd.ms && _rd.ms.idb) || 0}ms`
           + (_rd.idbDetail ? `（连接 ${_o.open || 0}/rank表 ${_o.ranks || 0}/meta ${_o.meta || 0}ms，${_o.rows || 0} 行）` : ''));
       }
     } catch (e) { /* ignore */ }
@@ -234,7 +234,7 @@ export async function _loadDict(lang) {
             window.__beaverSwTiming.full = _fd;
           }
           const _o = _fd.idbDetail || {};
-          console.log(`[VocabRadar][dictionary][${_ts()}] 整投影 SW 账: 源=${_fd.src} 总${(_fd.ms && _fd.ms.total) || '?'}ms ｜ local读 ${(_fd.ms && _fd.ms.localRead) || 0}ms ｜ meta对账 ${(_fd.ms && _fd.ms.meta) || 0}ms ｜ IDB ${(_fd.ms && _fd.ms.idb) || 0}ms ｜ local写 ${(_fd.ms && _fd.ms.localWrite) || 0}ms`
+          console.log(`[VocabRadar][dictionary][${_ts()}] 整投影 SW 账: 源=${_fd.src} 总${(_fd.ms && _fd.ms.total) || '?'}ms ｜ meta对账 ${(_fd.ms && _fd.ms.meta) || 0}ms ｜ IDB ${(_fd.ms && _fd.ms.idb) || 0}ms`
             + (_fd.idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0}+${_o.lemmaRows || 0} 行）` : ''));
         }
       } catch (e) { /* ignore */ }
@@ -421,7 +421,7 @@ export async function _loadDict(lang) {
         window.__beaverSwTiming = window.__beaverSwTiming || {};
         window.__beaverSwTiming.full = _fd;
         const _o = _fd.idbDetail || {};
-        console.log(`[VocabRadar][dictionary][${_ts()}] 整投影 SW 账(SLOW): 源=${_fd.src} 总${(_fd.ms && _fd.ms.total) || '?'}ms ｜ local读 ${(_fd.ms && _fd.ms.localRead) || 0}ms ｜ meta对账 ${(_fd.ms && _fd.ms.meta) || 0}ms ｜ IDB ${(_fd.ms && _fd.ms.idb) || 0}ms ｜ local写 ${(_fd.ms && _fd.ms.localWrite) || 0}ms`
+        console.log(`[VocabRadar][dictionary][${_ts()}] 整投影 SW 账(SLOW): 源=${_fd.src} 总${(_fd.ms && _fd.ms.total) || '?'}ms ｜ meta对账 ${(_fd.ms && _fd.ms.meta) || 0}ms ｜ IDB ${(_fd.ms && _fd.ms.idb) || 0}ms`
           + (_fd.idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms）` : ''));
       }
     } catch (e) { /* ignore */ }

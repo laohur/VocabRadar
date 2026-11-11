@@ -420,10 +420,10 @@ async function sendMessage(content) {
  *     · kind='word'    —— 右键查词面板、悬浮提示里点开的单词，模板含 {text}（= 该词/选区）
  *     · kind='sidebar' → 兼容旧口径，等价 'text-sidebar'
  *     · kind='text-sidebar' —— 文本侧栏正文，正文由上下文区承载，模板不含 {text}
- *     · kind='video-sidebar' —— 视频侧栏字幕（可能混合多位说话人，模板强调归一禁止）
+ *     · kind='video-sidebar' —— 视频侧栏字幕（可能多人混说，仅作提醒、不要求区分）
  *   侧栏模板不含 {text} 时 split 是无害空转，故仍统一走同一套替换（同时兼容旧 {}）。
  * 2026-10-28 说话人混合优化：侧栏模板一分为二。kind 子类型决定 storageKey：
- *   · 'video-sidebar' → chatVideoSubtitlePrompt（字幕，强调说话人混合）
+ *   · 'video-sidebar' → chatVideoSubtitlePrompt（字幕，只提醒可能多人混说）
  *   · 'text-sidebar'  → chatTextSidebarPrompt（正文，干净总结）
  *   · 旧 'sidebar'    → 等价 text-sidebar
  *   存储迁移：旧键 chatSidebarPrompt 有值而新键无值时，一次性写入两新键后等价失效。

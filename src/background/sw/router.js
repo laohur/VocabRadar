@@ -7,6 +7,7 @@
 import { handleWordDbMessage } from '../../lib/word-db.js';
 import { _ts, log } from './log.js';
 import { handleTranslateText, getChannelStatus, handleSentTransGet, handleSentTransPut } from './translate.js';
+import { handleSubCacheGet, handleSubCachePut, handleSubCacheDel } from './sub-cache.js';
 import { handleParseMaterial } from './parse-material.js';
 import { handleOcrRecognize } from './ocr.js';
 import { handleAsrLlmFile, handleSegmentByLlm } from './asr.js';
@@ -93,6 +94,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'SENT_TRANS_PUT':
       // 句翻译持久缓存写（仅成功译文；失败不落库防钉死 30 天）
       handleSentTransPut(msg.src, msg.tgt, msg.entries)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'SUB_CACHE_GET':
+      // 字幕缓存读（ASR/OCR 轨道按 videoKey，sub_cache store，30 天过期判废）
+      handleSubCacheGet(msg.kind, msg.vid)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e), v: null }));
+      return true;
+    case 'SUB_CACHE_PUT':
+      // 字幕缓存写（整键覆盖；30 天过期 + 条数上限淘汰在 handler，第584次迁出 storage.local）
+      handleSubCachePut(msg.kind, msg.vid, msg.v)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'SUB_CACHE_DEL':
+      // 字幕缓存删（模型不符失效/手动清理）
+      handleSubCacheDel(msg.kind, msg.vid)
         .then((r) => sendResponse(r))
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;

@@ -26,7 +26,11 @@ const DB_NAME = 'beaver-dict';
 //   索引（翻译包按语言对计数，meaningLanguage 切换后按对新语言对判缺回填）。
 // 第570次：DB_VERSION 6--s_sent 句翻译缓存（非单词翻译：字幕整句/右键多词选区，
 //   单条 30 天过期，键自带语言对；管理方 sw/translate.js handleSentTrans*）。
-const DB_VERSION = 6;
+// 第584次：DB_VERSION 7--sub_cache 字幕缓存库（ASR/OCR 字幕轨道按 videoKey 持久化，
+//   键 `asr|<videoKey>`/`ocr|<videoKey>`，记录 {k,kind,vid,v,ts}；30 天过期 + 条数
+//   上限淘汰，管理方 sw/sub-cache.js）。迁出 chrome.storage.local（第584次用户日志诊断：
+//   asr_cache_*/ocr_cache_* 无淘汰塞满 10MB 配额，quota 写失败 + 单键读取 44s 病态化）。
+const DB_VERSION = 7;
 const STORE_NAME = 'words'; // 旧统一表：仅迁移读取用
 // 分拆存储：k=`${lang}|${word_lower}`，均带 by-lang 索引
 const S_RANK = 'd_rank';
@@ -56,6 +60,13 @@ const S_RAW = 'rawfiles';
 //   自然过期），仅 idbClearAll 全清 + 读侧判废 + SW 会话清扫（管理方 sw/translate.js
 //   handleSentTransGet/put，第570次用户裁定"非单词翻译也应当缓存，30天过期"）。
 const S_SENT = 's_sent';
+// 字幕缓存（DB_VERSION 7 新增）：ASR/OCR 字幕轨道按 videoKey 的持久缓存（原
+//   chrome.storage.local 键 asr_cache_*/ocr_cache_* 迁入，第584次用户日志诊断见 DB_VERSION 注）。
+//   key=`${kind}|${videoKey}`（kind='asr'|'ocr'），记录={k, kind, vid, v(原缓存载荷),
+//   ts(写入时间戳，30 天过期 + 条数上限淘汰基线)}。不在 SPLIT_STORES：不随 clearByLang
+//   清（videoKey 自隔离），仅 idbClearAll 全清；管理方 sw/sub-cache.js（淘汰上限
+//   SUB_MAX_ENTRIES、读侧判废+惰性删+延后分批清扫，同 s_sent 口径）。
+const S_SUB = 'sub_cache';
 
 // 词典整表缓存 store：key=lang，值={lang, version, words:[按频率降序], time}
 // 反思（2026-08-13 第五十一次）：用户要求"刷新页面后应从词典加载，只有词典之外的单词才需要重新构建"。
@@ -113,6 +124,12 @@ function getDB() {
         // DB_VERSION 6：句翻译缓存 s_sent（旧库升级时创建）
         if (!db.objectStoreNames.contains(S_SENT)) {
           db.createObjectStore(S_SENT, { keyPath: 'k' });
+        }
+        // DB_VERSION 7：字幕缓存 sub_cache（旧库升级时创建）；by-ts 索引供条数上限
+        //   淘汰（游标只走键不读值，PUT 逐条 60s 一发不可整表 getAll）与过期清扫。
+        if (!db.objectStoreNames.contains(S_SUB)) {
+          const sc = db.createObjectStore(S_SUB, { keyPath: 'k' });
+          sc.createIndex('by-ts', 'ts', { unique: false });
         }
         try {
           // onupgradeneeded 事务内直接取 d_trans store（v5 全新库已在 SPLIT_STORES
@@ -492,6 +509,105 @@ export async function idbSentSweepChunk(cutoff, maxScan = 500) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(S_SENT, 'readwrite');
     const rq = tx.objectStore(S_SENT).openCursor();
+    let deleted = 0;
+    let scanned = 0;
+    let more = false;
+    rq.onsuccess = () => {
+      const cur = rq.result;
+      if (!cur) return;                    // 游标走完：事务自然收尾
+      scanned++;
+      const rec = cur.value;
+      if (!rec || !(rec.ts > cutoff)) { cur.delete(); deleted++; }
+      if (scanned >= maxScan) { more = true; return; }   // 打满即停，事务尽快收尾
+      cur.continue();
+    };
+    tx.oncomplete = () => resolve({ deleted, hasMore: more });
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// === 字幕缓存 sub_cache 原语（DB_VERSION 7，管理方 sw/sub-cache.js）===
+
+/** 单键读（命中返回记录 {k,kind,vid,v,ts}，未命中 null） */
+export async function idbSubGet(k) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SUB, 'readonly');
+    const rq = tx.objectStore(S_SUB).get(k);
+    rq.onsuccess = () => resolve(rq.result || null);
+    rq.onerror = () => reject(rq.error);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** 批量写/覆盖（recs=[{k,kind,vid,v,ts}]） */
+export async function idbSubPutMany(recs) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SUB, 'readwrite');
+    const st = tx.objectStore(S_SUB);
+    for (const r of recs) st.put(r);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** 批量删键 */
+export async function idbSubDelMany(keys) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SUB, 'readwrite');
+    const st = tx.objectStore(S_SUB);
+    for (const k of keys) st.delete(k);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/** 行数（条数上限淘汰的触发判据，count() 只走键开销极低） */
+export async function idbSubCount() {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SUB, 'readonly');
+    const rq = tx.objectStore(S_SUB).count();
+    rq.onsuccess = () => resolve(rq.result || 0);
+    rq.onerror = () => reject(rq.error);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * 条数上限淘汰：删最旧 n 行（按 by-ts 索引升序游标，只碰键不读值——
+ *   字幕缓存单条可达 MB 级，整表 getAll 取 ts 排序会把每次 PUT 拖成全值扫描）。
+ */
+export async function idbSubEvictOldest(n) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SUB, 'readwrite');
+    const rq = tx.objectStore(S_SUB).index('by-ts').openCursor();
+    let deleted = 0;
+    rq.onsuccess = () => {
+      const cur = rq.result;
+      if (!cur || deleted >= n) return;    // 游标走完/删够：事务自然收尾
+      cur.delete();
+      deleted++;
+      cur.continue();
+    };
+    tx.oncomplete = () => resolve(deleted);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * 过期清扫（分批，同 idbSentSweepChunk 口径）：按 by-ts 索引升序游标扫描至多
+ *   maxScan 行，删除 ts 早于 cutoff 的行。字幕缓存行少但值大，走索引键游标
+ *   避免整表值读取；分批让位防同库读事务被长事务堵住（s_sent 教训照搬）。
+ */
+export async function idbSubSweepChunk(cutoff, maxScan = 100) {
+  const db = await getDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(S_SUB, 'readwrite');
+    const rq = tx.objectStore(S_SUB).index('by-ts').openCursor();
     let deleted = 0;
     let scanned = 0;
     let more = false;

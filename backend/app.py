@@ -10,8 +10,10 @@ LLM 由 llama-server 子进程承担（内部端口 7788，core/llm_engine.py）
 import atexit
 import logging
 import os
+import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -32,6 +34,7 @@ from api.translate import bp as translate_bp
 from api.ytdl import bp as ytdl_bp
 
 VERSION = "0.1.0"
+_START_TS = time.time()  # 进程启动时刻（退出取证里报「运行时长」）
 
 log = logging.getLogger("app")
 
@@ -113,7 +116,16 @@ def _add_cors(resp):
 # 真控制台事件与 _thread.interrupt_main()（3.14 实测同样过 SIGINT 处理器）必经下面
 # 打点；只有库线程直接调 server.shutdown() 不经处理器，由 main 末尾「无信号返回」
 # 分支兜底。
-_SIGNAL_DUMP_MARK = {"got": False, "name": ""}
+_SIGNAL_DUMP_MARK = {"got": False, "name": "", "via": ""}
+
+# 退出信号来源取证（第366次）：SIGINT 有两个源头，靠日志无法区分——
+# ①控制台控制事件（Ctrl+C / 别的进程 GenerateConsoleCtrlEvent(CTRL_C_EVENT)）
+# ②进程内 _thread.interrupt_main() / raise_signal(SIGINT)（3.14 同样过 SIGINT 处理器）。
+# Windows 挂控制台控制事件探针：控制台处理器按注册逆序调用，本探针先于 Python
+# 自己的 SIGINT 处理执行；记下种类后返回 FALSE 不吞事件，后续处理照常。
+# Python 层若有人调 _thread.interrupt_main，由包装函数记调用栈；C 扩展直接调
+# C API 抓不到（该场景探针也会为空 = 明确指向「脱离控制台的进程内打断」）。
+_CONSOLE_CTRL_MARK = {"event": ""}
 
 
 def _dump_all_threads():
@@ -128,8 +140,91 @@ def _dump_all_threads():
     return "\n".join(chunks)
 
 
+def _install_console_ctrl_probe():
+    """Windows：记录控制台控制事件种类（Ctrl+C/Break/关窗），不改变任何处理语义。
+
+    返回 FALSE 表示"本处理器未处理"，事件继续传给后续处理器——Python 自己的
+    SIGINT 处理照常执行，Ctrl+C 退出的行为一模一样，只多一行来源记录。"""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    handler_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    names = {0: "CTRL_C_EVENT（控制台 Ctrl+C）",
+             1: "CTRL_BREAK_EVENT（控制台 Ctrl+Break）",
+             2: "CTRL_CLOSE_EVENT（关闭控制台窗口）",
+             5: "CTRL_LOGOFF_EVENT", 6: "CTRL_SHUTDOWN_EVENT"}
+
+    def _probe(event):
+        _CONSOLE_CTRL_MARK["event"] = names.get(event, f"console-event-{event}")
+        return False
+
+    cb = handler_type(_probe)
+    globals()["_console_ctrl_probe_cb"] = cb  # 必须留全局引用，否则回调被 GC 回收
+    try:
+        ok = ctypes.windll.kernel32.SetConsoleCtrlHandler(cb, True)
+    except Exception as e:  # 探针失败绝不阻塞启动，如实记一条
+        log.warning("控制台控制事件探针注册失败（不影响退出行为）：%s", e)
+        return
+    if not ok:
+        log.warning("控制台控制事件探针注册失败（不影响退出行为）：SetConsoleCtrlHandler 返回 0")
+    else:
+        log.info("退出信号来源探针已注册（控制台事件 + _thread.interrupt_main 调用栈）")
+
+
+def _console_context():
+    """控制台上下文取证（第366次）：事件发生时距上次键鼠输入的毫秒数、控制台窗口
+    是否前台、窗口标题。人工按 Ctrl+C → idle 极小且窗口在前台；程序
+    GenerateConsoleCtrlEvent → idle 通常很大或窗口不在前台。取不到返回空串，
+    绝不影响退出路径。"""
+    if os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+        info = _LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        idle = None
+        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            idle = (ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        fg = ctypes.windll.user32.GetForegroundWindow()
+        title = ""
+        if hwnd:
+            buf = ctypes.create_unicode_buffer(256)
+            ctypes.windll.kernel32.GetConsoleTitleW(buf, 256)
+            title = buf.value.strip()
+        return (f"距上次键鼠输入 {idle if idle is not None else '未知'} ms；"
+                f"控制台窗口{'在前台' if hwnd and fg == hwnd else '不在前台'}；"
+                f"窗口标题 {title!r}")
+    except Exception as e:  # 取证失败不遮蔽退出，也不阻塞
+        return f"（控制台上下文取证失败：{e}）"
+
+
+def _install_interrupt_main_watch():
+    """记录 Python 层 _thread.interrupt_main() 的调用栈（C 扩展直接调 C API 抓不到）。"""
+    import _thread
+    orig = getattr(_thread, "interrupt_main", None)
+    if orig is None or getattr(_thread, "_vocabradar_wrapped", False):
+        return
+    import traceback
+
+    def wrapped(*args, **kwargs):
+        log.warning("检测到 _thread.interrupt_main() 调用（即将打断主线程），调用栈：\n%s",
+                    "".join(traceback.format_stack()[:-1]).rstrip())
+        return orig(*args, **kwargs)
+
+    _thread.interrupt_main = wrapped
+    _thread._vocabradar_wrapped = True
+
+
 def _install_exit_signal_trace():
-    """SIGINT/SIGBREAK 到达瞬间落盘信号种类 + 全部线程栈，随后按默认语义抛
+    """SIGINT/SIGBREAK 到达瞬间落盘信号种类 + 来源 + 全部线程栈，随后按默认语义抛
     KeyboardInterrupt（Ctrl+C 仍照常退出，只多留证据，不改行为）。仅主线程可调。"""
     import signal
 
@@ -137,17 +232,25 @@ def _install_exit_signal_trace():
         name = {getattr(signal, "SIGINT", -1): "SIGINT（Ctrl+C）",
                 getattr(signal, "SIGBREAK", -2): "SIGBREAK（Ctrl+Break）",
                 }.get(signum, f"signal {signum}")
+        via = _CONSOLE_CTRL_MARK["event"] or (
+            "无控制台控制事件（进程内 interrupt_main/raise_signal 或非控制台进程）")
         _SIGNAL_DUMP_MARK["got"] = True
         _SIGNAL_DUMP_MARK["name"] = name
-        log.warning("收到退出信号 %s，主线程在 serve_forever 中被打断；全部线程栈：\n%s",
-                    name, _dump_all_threads())
+        _SIGNAL_DUMP_MARK["via"] = via
+        log.warning("收到退出信号 %s，来源：%s；运行时长 %ds；%s；主线程在 serve_forever 中被打断；全部线程栈：\n%s",
+                    name, via, int(time.time() - _START_TS),
+                    _console_context(), _dump_all_threads())
         for h in logging.getLogger().handlers:  # 关控制台场景系统只给几秒，立即刷盘
             h.flush()
         raise KeyboardInterrupt
 
+    # 顺序要紧：控制台处理器按注册逆序调用。探针必须在 Python 的 SIGINT
+    # 处理器之后注册，才会先被执行（Python 处理器返回 TRUE 会截断后续处理器）。
     signal.signal(signal.SIGINT, _on_exit)
     if hasattr(signal, "SIGBREAK"):  # Windows 专属：Ctrl+Break（关窗是 CTRL_CLOSE_EVENT，Python 无对应信号，抓不到）
         signal.signal(signal.SIGBREAK, _on_exit)
+    _install_console_ctrl_probe()
+    _install_interrupt_main_watch()
 
 
 def _preload(engine, label):
@@ -197,6 +300,65 @@ def _parse_cli_port(argv):
     return None
 
 
+def _vram_preflight(engines):
+    """启动时显存占用盘点提醒（第574次，用户裁定仅 backend 启动时查一次；
+    2026-11-04 教训：whisper 窗转写 Vulkan OOM 时显存已被其他模型驻留）。
+
+    只提醒不阻断，如实报数不编造：N 卡走 nvidia-smi（总量/已用 + 占用进程
+    明细）；nvidia-smi 不可用（非 N 卡/驱动未装）只报 transcribe.cpp 设备
+    总量 + llama-server 进程清单 + 自有引擎启停状态，无法查得的运行时占用
+    明说查不得，不装数。"""
+    try:
+        from core import asr_tc
+        for d in asr_tc.backend_devices():
+            log.info("GPU 设备：%s（%s，总量 %.1f GB）", d["name"] or "?",
+                     d["device_type"] or "cpu", d["memory_total"] / 1e9)
+    except Exception as e:
+        log.info("GPU 设备枚举失败：%s", e)
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.used",
+             "--format=csv,noheader"], capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            log.info("NVIDIA 显存：%s", " | ".join(r.stdout.split()))
+            apps = subprocess.run(
+                ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory",
+                 "--format=csv,noheader"], capture_output=True, text=True,
+                timeout=5)
+            procs = [ln.strip() for ln in (apps.stdout or "").splitlines()
+                     if ln.strip()]
+            if procs:
+                log.warning("显存已被以下进程占用（ASR/LLM 同卡并发易 OOM）：%s",
+                            "；".join(procs))
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    log.info("nvidia-smi 不可用（非 N 卡），显存运行时占用无法查询，"
+             "只盘点可疑占用进程")
+    try:
+        r = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq llama-server.exe", "/FO", "CSV",
+             "/NH"], capture_output=True, text=True, timeout=5)
+        pids = [ln.split(",")[1].strip('"') for ln in (r.stdout or "").splitlines()
+                if "llama-server" in ln.lower() and "," in ln]
+        if pids:
+            log.warning("检测到 %d 个 llama-server 进程在跑（对话/翻译模型驻留"
+                        "显存，ASR 同卡并发易 OOM；孤儿残留可到管理页关停或"
+                        "结束进程）：%s", len(pids), "、".join(pids[:5]))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for key, label in (("llm", "对话"), ("translate_llm", "翻译")):
+        try:
+            st = engines[key].status()
+        except Exception:
+            continue
+        if st.get("starting"):
+            log.warning("%s LLM 引擎启动中（模型加载后驻留显存）", label)
+        elif st.get("running"):
+            log.warning("%s LLM 引擎运行中（模型驻留显存；on-demand 空闲自动退出）",
+                        label)
+
+
 def main():
     setup_logs()  # 双通道日志（stderr + backend/logs/backend.log），见 core/logs.py
     cfg = config.load()
@@ -232,6 +394,7 @@ def main():
     threading.Thread(target=install.silent_check, args=(log.info,), daemon=True).start()
     url = f"http://{cfg['host']}:{cfg['port']}"
     log.info(f"VocabRadar backend v{VERSION} -> {url}")
+    _vram_preflight(engines)  # 第574次：启动时显存占用盘点提醒（仅此一次）
 
     # 预检失败即退出，不自动递延换端口（用户自行解除占用或 --port 指定）
     if _port_in_use(cfg["host"], cfg["port"]):

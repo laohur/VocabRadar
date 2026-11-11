@@ -290,6 +290,14 @@ _BUILTIN_ASR_CARDS = [
     },
 ]
 
+# 并行路数唯一出处（第574次用户裁定「一处设定出处调用」+「改为双路」）：
+# asr.job_slots / llm.parallel / translate_llm.parallel 三键共用此默认。
+# 下调依据（2026-11-04 实测教训）：多槽并行时 whisper 窗转写 Vulkan OOM
+# （transcribe_run status 7）+ werkzeug 主机内存 MemoryError——多路同跑时
+# 每路全片 PCM 解码驻留（1h≈230MB）+ llama-server 总 ctx（ctx×parallel）
+# 显存成倍增长。config.json 用户覆盖值不受此常量约束。
+DEFAULT_SLOTS = 2
+
 DEFAULTS = {
     "port": 7777,            # 对外端口（扩展与管理界面固定指向）
     "host": "127.0.0.1",     # 只绑回环，不暴露局域网
@@ -299,10 +307,11 @@ DEFAULTS = {
         "ctx": 16384,           # 默认 16k（大值吃显存，Vulkan 小卡易 OOM）
         "mode": "on-demand",    # resident | on-demand
         "idle_timeout": 600,    # on-demand 空闲退出秒数
-        # llama-server 并行槽位（-np，默认 4）：多请求同刻推理的并发上限，
-        # 服务端队列外的第一道闸。启动时 -c 按 ctx×parallel 放大注入（每槽
-        # 上下文=ctx；llama-server 把总 ctx 均分给各槽），显存随总 ctx 增长。
-        "parallel": 4,
+        # llama-server 并行槽位（-np，默认 2=DEFAULT_SLOTS）：多请求同刻推理
+        # 的并发上限，服务端队列外的第一道闸。启动时 -c 按 ctx×parallel 放大
+        # 注入（每槽上下文=ctx；llama-server 把总 ctx 均分给各槽），显存随
+        # 总 ctx 增长。
+        "parallel": DEFAULT_SLOTS,
         # 主模型名（= 所选卡片 name，如 unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M）；
         # 空 = 未选卡（needs_setup 据此判定首次设置未完成）。
         # 注意 MiniCPM5 系纯文本无 mmproj，选它则 LLM 视觉 OCR 失效，视觉需切回
@@ -325,10 +334,11 @@ DEFAULTS = {
         "mode": "on-demand",
         "stopped": False,  # 默认随用随拉（同 llm 段 20261101 裁定口径）
         "cache": True,
-        # 转写并发槽位（默认 4）：URL job 与同步 multipart 转写共用同一槽位
-        # 池，超出者排队。引擎按模型串行（0.x 一个 Model 仅一个 run 在飞），
-        # 多槽主要是排队与下载并行收益。
-        "job_slots": 4,
+        # 转写并发槽位（默认 2=DEFAULT_SLOTS）：URL job 与同步 multipart 转写
+        # 共用同一槽位池，超出者排队。引擎按模型串行（0.x 一个 Model 仅一个
+        # run 在飞），多槽主要是排队与下载并行收益；且每槽转写任务把全片
+        # PCM 解进内存（1h≈230MB），槽越多主机内存压力越大。
+        "job_slots": DEFAULT_SLOTS,
         # silero VAD gguf 显式路径覆盖；空 = backend/models/ 固定名（缺失
         # 自动补拉 hf → hf-mirror）。VAD 是引擎组件不设卡。
         "vad_model_path": "",
@@ -350,7 +360,7 @@ DEFAULTS = {
         "engine": "llamacpp",
         "port": 7789,            # 独立内部端口（llm 段 7788）
         "ctx": 16384,
-        "parallel": 4,           # llama-server 并行槽位（-np），同 llm 段
+        "parallel": DEFAULT_SLOTS,  # llama-server 并行槽位（-np），同 llm 段
         "mode": "on-demand",
         "idle_timeout": 600,
         "model": "",             # 空 = 用首卡（内置 Hy-MT2-1.8B，LMT-60 两档备选）

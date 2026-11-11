@@ -166,11 +166,11 @@
               <textarea id="chatWordPrompt" rows="3" style="width:100%; resize:vertical;"></textarea>
             </div>
           </div>
-          <!-- 2026-10-28：视频字幕 vs 网页正文拆分。字幕可能混合多位说话人，模板强调不得归一；
-               网页正文无说话人概念，套字幕模板反而误导。各一个 textarea，独立存 storage。 -->
+          <!-- 2026-10-28：视频字幕 vs 网页正文拆分。字幕可能混合多位说话人（2026-11-02 起仅提醒、
+               不要求区分）；网页正文无说话人概念，套字幕模板反而误导。各一个 textarea，独立存 storage。 -->
           <div class="field-row tight">
             <div class="field" style="flex:1 1 480px;">
-              <label for="chatVideoSubtitlePrompt" data-key="fieldChatVideoSubtitlePrompt">视频侧栏字幕提示词（{lang} = 释义语言；字幕可能混合多位说话人，不得归一）</label>
+              <label for="chatVideoSubtitlePrompt" data-key="fieldChatVideoSubtitlePrompt">视频侧栏字幕提示词（{lang} = 释义语言；字幕可能混合多位说话人）</label>
               <textarea id="chatVideoSubtitlePrompt" rows="3" style="width:100%; resize:vertical;"></textarea>
             </div>
           </div>

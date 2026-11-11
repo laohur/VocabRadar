@@ -24,7 +24,7 @@ PAGES.llm = async function (main) {
   let selTouched = false;
   const port = el('input', { type: 'number', value: cfg.llm?.port ?? 7788 });
   const ctx = el('input', { type: 'number', value: cfg.llm?.ctx ?? 16384 });
-  const par = el('input', { type: 'number', value: cfg.llm?.parallel ?? 4, min: '1' });
+  const par = el('input', { type: 'number', value: cfg.llm?.parallel ?? 2, min: '1' });
   const mode = select([['resident', t('resident (always on)')], ['on-demand', t('on-demand')]],
     cfg.llm?.mode ?? 'resident');
   const idle = el('input', { type: 'number', value: cfg.llm?.idle_timeout ?? 600 });
@@ -51,7 +51,7 @@ PAGES.llm = async function (main) {
     model: inputs[0].value,
     port: Number(inputs[1].value) || 7788,
     ctx: Number(inputs[2].value) || 16384,
-    parallel: Math.max(1, Number(inputs[3].value) || 4),
+    parallel: Math.max(1, Number(inputs[3].value) || 2),
     mode: inputs[4].value,
     idle_timeout: Number(inputs[5].value) || 600,
   }, hint));
@@ -254,7 +254,7 @@ PAGES.translate = async function (main) {
   const chosen = cfg.translate?.model ?? '';
   const modelSel = el('select', { onchange: () => editor.expand(modelSel.value) });
   const par = el('input', { type: 'number', min: '1',
-    value: cfg.translate_llm?.parallel ?? 4 });
+    value: cfg.translate_llm?.parallel ?? 2 });
   function fillSel(models) {
     // 下拉只显卡片名；说明/下载状态看下方「模型卡片」区（选卡即展开该卡）
     const cur = modelSel.value || chosen;
@@ -274,7 +274,7 @@ PAGES.translate = async function (main) {
     const v = modelSel.value;
     // 联动写入：translate.model=路由选择，同时同步 translate_llm.model（实例按卡启动）
     const patch = { translate: { model: v },
-      translate_llm: { model: v, parallel: Math.max(1, Number(par.value) || 4) } };
+      translate_llm: { model: v, parallel: Math.max(1, Number(par.value) || 2) } };
     return saveCfg(null, patch, hint);
   });
   left.append(setCard);
@@ -347,11 +347,11 @@ PAGES.asr = async function (main) {
   const mode = select([['resident', t('resident (always on)')], ['on-demand', t('on-demand')]],
     cfg.asr?.mode ?? 'resident');
   const cacheOn = el('input', { type: 'checkbox', checked: cfg.asr?.cache !== false ? '' : null });
-  const jslots = el('input', { type: 'number', min: '1', value: cfg.asr?.job_slots ?? 4 });
+  const jslots = el('input', { type: 'number', min: '1', value: cfg.asr?.job_slots ?? 2 });
   const vpath = el('input', { value: cfg.asr?.vad_model_path || '' });
   const asrPatch = () => ({
     mode: mode.value, cache: cacheOn.checked,
-    job_slots: Math.max(1, Number(jslots.value) || 4),
+    job_slots: Math.max(1, Number(jslots.value) || 2),
     vad_model_path: vpath.value.trim(),
   });
   const setCard = settingsCard(t('Settings'), [

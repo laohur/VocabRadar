@@ -126,8 +126,8 @@ const MSG = {
     zh: '截图/视频帧的文字识别：大模型视觉识别（来源可选河狸后端本地/官方，或自备 API，需模型支持图片输入）。'
   },
   modelDesc: {
-    en: 'LLM endpoint used by the chat (💬) feature. Provider groups: Free, VocabRadar backend, OpenAI Chat Completion Style, Anthropic Messages Style — the latter two need your own API key.',
-    zh: '对话（💬）功能所用的大模型接口。来源分四组：免费直连、河狸后端、OpenAI Chat Completion 格式、Anthropic Messages 格式；后两类需自行申请 Key。'
+    en: 'LLM endpoint used by the chat (💬) feature. Provider groups: VocabRadar backend, OpenAI Chat Completion Style, Anthropic Messages Style — the latter two need your own API key.',
+    zh: '对话（💬）功能所用的大模型接口。来源分三组：河狸后端、OpenAI Chat Completion 格式、Anthropic Messages 格式；后两类需自行申请 Key。'
   },
   fieldLlmProvider: { en: 'Provider', zh: 'Provider' },
   fieldLlmModel: { en: 'Model', zh: '模型名' },
@@ -140,11 +140,12 @@ const MSG = {
     en: 'Chat prompt for words ({text} = selected text, {lang} = definition language)',
     zh: '单词类查询提示词（{text} = 选中文本，{lang} = 释义语言）'
   },
-  // 2026-10-28：视频字幕 vs 网页正文分开。字幕可能混合多位说话人，必须强调不得归一；
+  // 2026-10-28：视频字幕 vs 网页正文分开。字幕可能混合多位说话人（仅提醒，不要求区分）；
   //   网页正文无说话人概念，套字幕模板反而误导。
+  // 2026-11-02 用户裁定"区分说话人效果不好，提示词取消区分"：标签文案去掉"不得归一"。
   fieldChatVideoSubtitlePrompt: {
-    en: 'Chat prompt for video subtitles ({lang} = definition language; subtitles may mix multiple speakers — do not merge into one voice)',
-    zh: '视频侧栏字幕提示词（{lang} = 释义语言；字幕可能混合多位说话人，不得归一）'
+    en: 'Chat prompt for video subtitles ({lang} = definition language; subtitles may mix multiple speakers)',
+    zh: '视频侧栏字幕提示词（{lang} = 释义语言；字幕可能混合多位说话人）'
   },
   fieldChatTextSidebarPrompt: {
     en: 'Chat prompt for page text sidebar ({lang} = definition language; body text is sent as context)',

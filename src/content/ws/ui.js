@@ -558,6 +558,18 @@ function bindLanguagePanel() {
 //   rgba(255,255,255,.72)+淡描边（折叠即见框），:focus-within 后白底实态；
 //   占位符仍折叠隐藏、展开显现。
 // - 用户"输入框不要浓边框色"——描边 38%→16%、聚焦 60%→28%，只留浅痕。
+// - 2026-11-10 用户"搜索栏看起来没有网站的通透，尤其是暗色中"——根因：全层硬编码
+//   亮色（半透明淡绿条+近白输入框），暗色环境白框刺眼、淡绿条发灰发闷；网站
+//   QueryDock 有 MD3 双主题（theme.css 130-189 行暗色 token）而扩展没有。口径
+//   （用户裁定）：①暗色判定跟随系统 prefers-color-scheme（与网站一致），不做
+//   宿主页面明暗探测；②范围只限折叠态搜索栏（qbar），展开面板主题化单独立项；
+//   ③亮色态一律不动（此前"半透明"裁定保持）。暗色 token 1:1 映射网站暗色值：
+//   条底 #2C4A3E（primary-container dark）半透明 0.85 避免发闷、聚焦 0.95；
+//   输入框常态 rgba(44,61,54,.85)+描边 #4A5B54（separator-opaque dark）、聚焦实底
+//   #2C3D36（card-bg dark）对齐网站"常态即底色"口径；文字 #E0F0E8；图标色翻转
+//   浅薄荷 #C6E8DC（SVG stroke=currentColor 自动跟随），hover 压暗改提亮（暗底上
+//   压暗=消失）；阴影加深为暗色系。本块须置于亮色规则之后——同级 !important 靠
+//   源序胜出，media 块内覆写同选择器即生效。
 //   （模板字符串内不写 HTML 注释：esbuild/terser 不剥字符串内注释，会随上传包发布。）
 export function injectCriticalCSS() {
   if (document.getElementById('beaver-web-critical-css')) return;
@@ -576,6 +588,15 @@ style.textContent = `
 #beaver-web-sidebar.collapsed.query-off{width:48px !important;height:48px !important;border-radius:50% !important;cursor:pointer !important;}
 #beaver-web-sidebar.collapsed.query-off .beaver-qbar-input{display:none !important;}
 #beaver-web-sidebar.collapsed.query-off .beaver-web-collapse-tab{justify-content:center !important;}
+@media (prefers-color-scheme: dark){
+#beaver-web-sidebar.collapsed{background:rgba(44,74,62,0.85) !important;}
+#beaver-web-sidebar.collapsed:focus-within{background:rgba(44,74,62,0.95) !important;box-shadow:0 1px 4px rgba(0,0,0,0.40) !important;}
+#beaver-web-sidebar.collapsed .beaver-qbar-input{background:rgba(44,61,54,0.85) !important;border-color:rgba(74,91,84,0.90) !important;color:#E0F0E8 !important;}
+#beaver-web-sidebar.collapsed:focus-within .beaver-qbar-input{background:#2C3D36 !important;border-color:#4A5B54 !important;}
+#beaver-web-sidebar.collapsed:focus-within .beaver-qbar-input::placeholder{color:#8FA79B !important;}
+#beaver-web-sidebar.collapsed .beaver-qbar-icon{color:#C6E8DC !important;}
+#beaver-web-sidebar.collapsed .beaver-qbar-icon:hover{filter:brightness(1.15) !important;}
+}
 `;
   // head 可能不存在（frameset 等特殊页面），回退到 document.documentElement
   (document.head || document.documentElement).appendChild(style);

@@ -4,15 +4,12 @@
 //   ASR/OCR 两组独立引擎配置解析（resolveLlmEngineCfg）、流式 Port 通道注册。
 // 来源表与请求参数预设见 lib/llm.js（resolveLlmConfig，引导页与 SW 共用）。
 // =============================================================================
-import { resolveLlmConfig, getFreeProviders } from '../../lib/llm.js';
+import { resolveLlmConfig } from '../../lib/llm.js';
 import { isRunawayText } from '../../lib/runaway.js';
 import { _ts, log } from './log.js';
 // 引导类错误（API Key/Base URL/模型名未配置）随 UI 语言（20261014）；
 //   纯技术类错误按第二百三十九次裁定固定英文。
 import { t, initLang } from '../../lib/i18n.js';
-
-// 免费直连轮替游标：每次轮替请求起点在几家免费来源间轮转，分摊限流压力
-let _llmFreeCursor = 0;
 
 // ASR-LLM 与 OCR-LLM 各自独立的 LLM 配置（asrLlm* / ocrLlm* 键，与聊天
 //   llm* 配置分开、可单独下拉配置）。storage 无值（从未打开引导页）时缺省：
@@ -51,8 +48,8 @@ export async function handleLlmTranslate(text, target, prompt) {
       + '. Output ONLY the translation, with no commentary, no quotes.'
       + NL + NL + String(text);
   }
-  // 译文失控校验随 attempts 循环逐家执行：某家 200 但输出退化重复（如
-  //   "ooo呜呜呜呜呜…"）判失败并换下一家免费来源，而不是把乱串当成功直通。
+  // 译文失控校验：某家 200 但输出退化重复（如 "ooo呜呜呜呜呜…"）判失败，
+  //   以校验错误如实返回，而不是把乱串当成功直通。
   const out = await handleLlmChat([{ role: 'user', content: msg }], null, {
     maxTokens: 1024,
     validate: (c) => (isRunawayText(c, text)
@@ -84,21 +81,20 @@ const LLM_MAX_TOKENS = 2048;
  * 代理 LLM 对话请求
  * content script 受宿主页面 CSP 限制无法 fetch 第三方 API，
  *   统一由 SW 代理（扩展 CSP 的 connect-src 已加入各来源域名）。
- * 来源按 format 分三类（见 lib/llm.js），请求差异集中在本函数：
+ * 来源按 format 分两类（见 lib/llm.js），请求差异集中在本函数：
  *   - 'openai'   ：POST {baseUrl}/chat/completions，取 choices[0].message.content，
  *                  Authorization: Bearer 头（noKey 的 backend 组不带头）。
  *   - 'anthropic'：POST {baseUrl}/v1/messages，x-api-key + anthropic-version 头，
  *                  system 消息须单列、max_tokens 必填，取 content[0].text。
- *   - 'free'     ：请求形状同 openai 但不带鉴权头，且未手填地址/模型时按
- *                  LLM_FREE_ROTATION 轮替重试（402/429/5xx/网络错换下一家，
- *                  起点由游标轮转；用户手填地址或模型则只试所选来源本身）。
+ * 免费直连（free）组的轮替机制已随该组裁撤：每次只请求所选来源本身，
+ *   失败如实上抛不换家。
  * @param {Array<{role: string, content: string}>} messages 对话上下文
  * @param {(text: string) => void} [onDelta] 传入即走流式（SSE 逐 chunk 回调），
  *   不传保持非流式行为（LLM_TRANSLATE 词条翻译仍走非流式）。
  * @param {{validate?: (content: string) => string, maxTokens?: number}} [opts] 逐家结果校验钩子
  *   （仅非流式路径执行；流式 delta 已逐段外推无法回收）：返回非空字符串即判
- *   该家失败（retryable）——免费轮替换下一家，全失败时以最后一次的错误如实返回。
- *   翻译用途传输出失控检测（handleLlmTranslate）；对话不传，行为不变。
+ *   该家失败（retryable）——单来源时即以校验错误如实返回。翻译用途传输出失控
+ *   检测（handleLlmTranslate）；对话不传，行为不变。
  *   maxTokens 覆盖默认上限（LLM_MAX_TOKENS=2048），翻译显式 1024。
  * @returns {Promise<{ok: boolean, content?: string, error?: string, needConfig?: boolean}>}
  *   needConfig=true 表示尚未配置，前端应显示"打开设置"按钮而非只报错
@@ -117,21 +113,8 @@ export async function handleLlmChat(messages, onDelta, opts) {
     );
   });
   const cfg = resolveLlmConfig(res);
-  // 尝试序列：免费来源（未手填地址/模型）按轮替清单换家重试；其余只试所选来源本身，
-  //   失败如实上抛不换家
+  // 尝试序列：免费直连轮替已随 free 组裁撤，恒只试所选来源本身，失败如实上抛
   let attempts = [cfg];
-  if (cfg.format === 'free' && !cfg.userBaseUrl && !cfg.userModel) {
-    const frees = getFreeProviders();
-    if (frees.length > 1) {
-      const start = _llmFreeCursor % frees.length;
-      _llmFreeCursor = (_llmFreeCursor + 1) % frees.length;
-      attempts = [];
-      for (let i = 0; i < frees.length; i++) {
-        const p = frees[(start + i) % frees.length];
-        attempts.push(Object.assign({}, cfg, { provider: p.id, baseUrl: p.baseUrl, model: p.model }));
-      }
-    }
-  }
 
   // max_tokens 上限：opts.maxTokens 显式覆盖（翻译 1024），默认对话/生成 2048
   const maxTokens = (opts && opts.maxTokens > 0) ? opts.maxTokens : LLM_MAX_TOKENS;
@@ -169,8 +152,8 @@ export async function handleLlmChat(messages, onDelta, opts) {
 async function llmChatOnce(cfg, messages, maxTokens) {
   // 引导类错误文案随 UI 语言：await initLang（幂等，已初始化即刻返回）
   await initLang();
-  // 是否需要 Key：noKey（backend 组）与 free 格式（免费直连，无鉴权）都不需要
-  const noKey = !!cfg.noKey || cfg.format === 'free';
+  // 是否需要 Key：noKey（backend 组）标记免 Key 来源
+  const noKey = !!cfg.noKey;
   const isAnthropic = cfg.format === 'anthropic';
   // 不遮蔽错误：缺 baseUrl / 缺 model 都明确告知；Key 只对需账号的两类强制要求
   if (!noKey && !cfg.apiKey) return { ok: false, error: t('sw.noApiKey'), needConfig: true };
@@ -260,8 +243,8 @@ async function llmChatOnce(cfg, messages, maxTokens) {
 async function llmChatStreamOnce(cfg, messages, onDelta, maxTokens) {
   // 引导类错误文案随 UI 语言：await initLang（幂等，已初始化即刻返回）
   await initLang();
-  // 是否需要 Key：noKey（backend 组）与 free 格式（免费直连，无鉴权）都不需要
-  const noKey = !!cfg.noKey || cfg.format === 'free';
+  // 是否需要 Key：noKey（backend 组）标记免 Key 来源
+  const noKey = !!cfg.noKey;
   const isAnthropic = cfg.format === 'anthropic';
   if (!noKey && !cfg.apiKey) return { ok: false, error: t('sw.noApiKey'), needConfig: true };
   if (!cfg.baseUrl) return { ok: false, error: t('sw.noBaseUrl'), needConfig: true };

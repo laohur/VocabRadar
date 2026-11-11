@@ -1,5 +1,5 @@
 /**
- * llm.js —— 对话（Chat）大模型配置：来源预置表 + 配置解析 + 免费来源轮替清单
+ * llm.js —— 对话（Chat）大模型配置：来源预置表 + 配置解析
  *
  * 本文件只负责"配置数据与解析"，不含网络请求，使 引导页(src/guide/guide.js) 与
  *   后台(src/background/sw/llm.js) 共用同一份来源表，避免两处各写一份导致地址/模型名不一致。
@@ -7,14 +7,15 @@
  * format 维度决定请求分支（分支实现在 sw/llm.js 的 handleLlmChat，本文件只声明 format）：
  *     - 'openai'    ：POST {baseUrl}/chat/completions，Authorization: Bearer <key>，取 choices[0].message.content
  *     - 'anthropic' ：POST {baseUrl}/v1/messages，x-api-key + anthropic-version 头，max_tokens 必填，取 content[0].text
- *     - 'free'      ：请求形状同 openai，但完全不带鉴权头、也不要求 Key（免注册免账号的公开端点）
  *
  * 「河狸后端」组：local-backend（本地后端 http://127.0.0.1:7777/v1，OpenAI 格式，免 Key；
  *   预置地址即默认 7777，用户在 Endpoint 填空填完整地址即指向自定义端口，形制与其他
  *   LLM API 一致）与 official-backend（官方后端，阶段三上线，先占位域名）。format 仍为
  *   'openai'：请求形状复用既有 openai 分支，无 Key 时不带 Authorization 头，与本地后端
- *   （CORS/Host 已放行）天然兼容；且 format≠'free' 不触发免费轮替。group 字段供引导页
- *   下拉单独分组，noKey 字段标记免 Key。
+ *   （CORS/Host 已放行）天然兼容。group 字段供引导页下拉单独分组，noKey 字段标记免 Key。
+ *
+ * 免费直连（free）组已裁撤（对话 LLM 与 ASR/OCR 同口径）：免注册公开端点限流不可靠，
+ *   开箱即用改由 local-backend（免 Key）/ official-backend（登录态）承担。
  *
  * 注意：新增来源域名必须同时写入 data/manifest.json 的
  *   content_security_policy.extension_pages 的 connect-src，否则后台 fetch 会被 CSP 拦截。
@@ -23,7 +24,6 @@
 // API 格式的分组显示名：引导页下拉用 <optgroup> 按此分组，让"要不要账号"一眼可辨
 // （backend 组的 provider 以 group 字段归入，format 仍是 'openai'）
 export const LLM_FORMAT_GROUPS = [
-  { format: 'free', label: { en: 'Free', zh: '免费直连' } },
   { format: 'backend', label: { en: 'VocabRadar backend', zh: '河狸后端' } },
   { format: 'openai', label: { en: 'OpenAI Chat Completion Style', zh: 'OpenAI Chat Completion 格式' } },
   { format: 'anthropic', label: { en: 'Anthropic Messages Style', zh: 'Anthropic Messages 格式' } }
@@ -33,43 +33,6 @@ export const LLM_FORMAT_GROUPS = [
 // 不内置任何他人的 Key（既不合法也会失效），需要账号的来源只预置
 //   "地址 + 模型名"两件麻烦事，用户只粘贴 Key 即可用。
 export const LLM_PROVIDERS = [
-  {
-    // 免费直连 ①：Pollinations 公开文本端点，OpenAI 兼容形状且不校验任何鉴权头。
-    // 匿名请求按 IP 限流，超额返回 402 Payment Required → 由轮替兜底。
-    id: 'pollinations',
-    format: 'free',
-    label: { en: 'Pollinations', zh: 'Pollinations' },
-    baseUrl: 'https://text.pollinations.ai/v1',
-    model: 'openai-fast'
-  },
-  {
-    // 免费直连 ②：OVHcloud AI Endpoints 的 OpenAI 兼容聚合端点，匿名可用，
-    //   GET /v1/models 可列 24 个模型（gpt-oss-120b / Qwen3.5-397B-A17B 等）。
-    // 匿名限流返回 429 → 由轮替兜底。
-    id: 'ovh-kepler',
-    format: 'free',
-    label: { en: 'OVHcloud AI Endpoints', zh: 'OVHcloud AI 端点' },
-    baseUrl: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
-    model: 'Meta-Llama-3_3-70B-Instruct'
-  },
-  {
-    // 免费直连 ③：OVHcloud 单模型端点，与 ② 是独立限流池（域名不同），可作第三家兜底。
-    id: 'ovh-mistral7b',
-    format: 'free',
-    label: { en: 'OVHcloud Mistral-7B', zh: 'OVHcloud Mistral-7B' },
-    baseUrl: 'https://mistral-7b-instruct-v0-3.endpoints.kepler.ai.cloud.ovh.net/api/openai_compat/v1',
-    model: 'Mistral-7B-Instruct-v0.3'
-  },
-  {
-    // 免费直连 ④：llm7.io 免费聚合端点，OpenAI 兼容且匿名（无鉴权头）可直接调用，
-    //   匿名按 IP 限流、部分模型忙时返回 5xx → 由轮替兜底。默认模型取
-    //   usage_based_only=false 的 turbo 档。
-    id: 'llm7',
-    format: 'free',
-    label: { en: 'LLM7.io', zh: 'LLM7.io' },
-    baseUrl: 'https://api.llm7.io/v1',
-    model: 'mistral-Nemo-Instruct-2407'
-  },
   {
     // 本地后端 —— backend 目录的 Flask 网关（默认对外 7777，llama-server 内部 7788），
     //   /v1/chat/completions 为 OpenAI 格式。本地使用免 Key：无 Key 时 openai 分支
@@ -158,13 +121,10 @@ export const LLM_PROVIDERS = [
   }
 ];
 
-// 免费直连轮替清单（后台按此顺序试）：来源为免费直连且用户未手填地址/模型时默认轮替，
-//   某家返回 402/429/网络错即自动改试下一家，全部失败才向用户报最后一次的原始错误。
-export const LLM_FREE_ROTATION = ['pollinations', 'ovh-kepler', 'ovh-mistral7b', 'llm7'];
-
-// 默认来源：免 Key 的 Pollinations —— 未配置任何 Key 的新用户点开对话即能得到回复，
-//   而不是撞上"API Key 未配置"。已配置过的用户 storage 里存着自己的 llmProvider，不受影响。
-export const LLM_DEFAULT_PROVIDER = 'pollinations';
+// 默认来源：免 Key 的本地后端 —— 免费直连（free）组裁撤后的开箱即用承担者（与 ASR
+//   默认同口径）；本地后端未启动时请求失败如实报错，引导页检测按钮可排查。已配置过的
+//   用户 storage 里存着自己的 llmProvider，不受影响。
+export const LLM_DEFAULT_PROVIDER = 'local-backend';
 // 默认对话提示词拆成两套：
 //   1. 单词类查询（右键查询、悬浮提示里点开的单词）—— 讨论对象是一个词/一小段选区，
 //      故模板带 {text} 占位（{text} = 该词/选区，{lang} = 释义语言）；
@@ -180,15 +140,22 @@ export const LLM_DEFAULT_PROVIDER = 'pollinations';
 //     .msg 为 white-space:pre-wrap 纯文本渲染（chat.js），不解析 markdown，故用平文本
 //     列表而非 markdown 语法；同步生效于 config.json chatSidebarPrompt 出厂值（第一
 //     优先，只改此处不生效——见 chat.js 第357次三级取数注释）；
+//   · 第583次（用户裁定"出观点前加上时间而不是-"）：视频模板改为每条观点以出处字幕
+//     行的时间戳起头——视频侧栏对话上下文行本就由 formatTime 起头（m:ss / h:mm:ss，
+//     buildSubtitleBody，subtitle-renderer.js），模型照抄行首时间即可回视频定位；
+//     文本侧栏正文无时间戳概念，CHAT_TEXT_SIDEBAR_PROMPT 仍 "- " 起头不动。
 //   · 两条模板都保持两句话内的短度：它们会原样预填进输入框给用户看和改，
 //     复杂的输出格式契约（词典卡、JSON 之类）应放 system 位而非此处。
 export const CHAT_WORD_PROMPT = 'Explain "{text}" in {lang} as a dictionary entry: part of speech, core meanings, and one example sentence with a {lang} translation. If the context above shows how it is used, give that meaning first.';
-// 2060-10-28 说话人混合优化：侧栏模板一分为二。视频字幕可能是多位说话人的混合转写，
-//   必须强调"不得把多人的话归给一人"；网页正文天然无说话人概念，套字幕模板反而误导模型。
+// 2026-11-02 说话人提示词回退（用户裁定："后端总结中区分说话人效果不好，提示词取消区分，
+//   只是提醒模型可能多人混说"）：原模板要求按说话人分开、不得归一、归属不明必点明，
+//   总结模型（尤其本地小模型）做不好轮次归属，反而产出错标/加戏；故取消一切区分、
+//   映射、点名归属的指令，只留一句"可能多人混说"的提醒。
+//   网页正文天然无说话人概念，故两套模板仍分开放（chatTextSidebarPrompt 不作此提醒）。
 //   子类型由调用方在 kind 参数里区分：'video-sidebar' 与 'text-sidebar'。
 //   二者在 config.json 各有独立 key（chatVideoSubtitlePrompt / chatTextSidebarPrompt），
 //   引导页各一个 textarea；旧键 chatSidebarPrompt 留作迁移源（已存则复制给两个新 key 后等价失效）。
-export const CHAT_VIDEO_SIDEBAR_PROMPT = 'Summarize the video subtitles above in {lang} as a bullet list: one line per main point, starting with "- ". Only the key points, concise and faithful. Do not interpret or add anything. Keep speaker viewpoints separate: the subtitles may mix MULTIPLE speakers, so different bullet points may reflect different people\'s statements. Unless the text carries explicit "Speaker N:" labels or a single narrator is unmistakable, do not merge distinct speakers into one voice; when attribution is ambiguous, note it.';
+export const CHAT_VIDEO_SIDEBAR_PROMPT = 'Summarize the video subtitles above in {lang} as a bullet list: one line per main point, each starting with the timestamp of the subtitle line it comes from (e.g. "1:23 "). Only the key points, concise and faithful. Do not interpret or add anything. Note: the subtitles may mix several speakers, so different points may come from different people.';
 export const CHAT_TEXT_SIDEBAR_PROMPT = 'Summarize the text above in {lang} as a bullet list: one line per main point, starting with "- ". Only the key points, concise and faithful to the original. Do not interpret or add anything.';
 // 保留别名作兜底（仅 guide.js 默认值合并用；chat.js 已按子类型精确取值）
 export const CHAT_SIDEBAR_PROMPT = CHAT_TEXT_SIDEBAR_PROMPT;
@@ -208,22 +175,14 @@ export function getProvider(id) {
 }
 
 /**
- * 取免费直连来源列表（按 LLM_FREE_ROTATION 的顺序），供后台轮替使用
- * @returns {Array<object>} 免费来源对象数组
- */
-export function getFreeProviders() {
-  return LLM_FREE_ROTATION.map((id) => getProvider(id)).filter((p) => p && p.format === 'free');
-}
-
-/**
  * 把 storage 里的设置解析为一次请求所需的最终配置
  * 规则：用户显式填写的 baseUrl/model 优先，留空则回退到所选来源的预置值。
  * @param {object} res chrome.storage.local 读出的设置对象
  * @returns {{provider:string, format:string, noKey:boolean, baseUrl:string, model:string,
  *   apiKey:string, userBaseUrl:boolean, userModel:boolean}}
  *   userBaseUrl/userModel 标记"是否为用户手填"，后台据此判断能否用轮替替换地址与模型；
- *   noKey 标记来源是否免 Key（本地后端）——后台 llmVisionOnce 据此豁免 Key 强校验
- *   （与 free 同待遇），llmTranscribeBlob 鉴权头逻辑本就兼容无需改
+ *   noKey 标记来源是否免 Key（本地后端）——后台 llmVisionOnce 据此豁免 Key 强校验，
+ *   llmTranscribeBlob 鉴权头逻辑本就兼容无需改
  */
 export function resolveLlmConfig(res) {
   const p = getProvider(res && res.llmProvider);

@@ -35,9 +35,19 @@ export const dictState = {
   ranksReadyLang: null,                // 分阶段 Stage 1 就绪语言（rank-only 可扫）
   ranksPromise: null,                  // 分阶段 Stage 1 承诺（同语言复用）
   _settleRanks: null,                  // ranks 承诺 resolve 暂存（异常兜底用）
-  maxRank: 0                           // 词频表上界（当前语言 wordfreq 最大 rank = 词数），
-                                       //   词频范围上界默认值来源；装载/投影构建时维护
+  maxRank: 0                          // 词频表上界（当前语言 wordfreq 最大 rank = 词数），
+                                      //   词频范围上界默认值来源；装载/投影构建时维护
 };
+
+// === 释义语言词表（第581次，用户裁定"扫描生词的时候，剔除释义语言表"） ===
+// 学习语言文本里的词若在释义语言词表里也存在（中日同形汉字词/同源词等），
+//   用户本就认识 → 扫描生词时直接剔除，不算生词。词表经 loadWordfreq(释义语言)
+//   按同源路径（SW 代理 + SHA-256 校验 + cBpack 解码）装载为 Set，仅作成员判定。
+dictState.currentMeaningLang = null;   // 当前释义语言（storage.meaningLanguage，默认 zh）
+dictState.meaningWords = null;         // Set<string> 释义语言词表（就绪后剔除才启用）
+dictState.meaningWordsLang = null;     // 已就绪词表语言（≠ currentMeaningLang 即待装载）
+dictState.meaningWordsPromise = null;  // 在途装载 Promise（单例防并发重复拉包；带 _lang 标记）
+dictState.meaningFailAt = 0;           // 上次装载失败时间戳（60s 冷却，防逐词触发重试风暴）
 
 /** 设置/取消词典逐词日志静音（批量处理期间置 true，结束置 false）
  * 引用计数而非全局布尔：多个批量路径并发时（分屏扫描与整句注释交错），
@@ -61,8 +71,9 @@ export function _ts() {
 // === 读取当前 learnLanguage（chrome.storage.local） ===
 // 缓存值 + 监听变化，避免每次 lookup 都读 storage
 if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-  chrome.storage.local.get({ learnLanguage: DEFAULT_SOURCE_LANG }, (res) => {
+  chrome.storage.local.get({ learnLanguage: DEFAULT_SOURCE_LANG, meaningLanguage: 'zh' }, (res) => {
     dictState.currentLearnLang = res.learnLanguage || DEFAULT_SOURCE_LANG;
+    dictState.currentMeaningLang = res.meaningLanguage || 'zh';
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.learnLanguage && changes.learnLanguage.newValue !== dictState.currentLearnLang) {
@@ -89,6 +100,20 @@ if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
       dictState.ranksPromise = null;
       dictState._settleRanks = null;
       dictState.maxRank = 0;
+      // 第581次：释义语言词表按档位文件装载，档位变更一并失效（懒重载）
+      dictState.meaningWords = null;
+      dictState.meaningWordsLang = null;
+      dictState.meaningWordsPromise = null;
+      dictState.meaningFailAt = 0;
+    }
+    // 第581次：释义语言变更 → 旧词表作废，下次判定触发按新语言懒装载
+    if (area === 'local' && changes.meaningLanguage && changes.meaningLanguage.newValue !== dictState.currentMeaningLang) {
+      console.log(`[VocabRadar][dictionary][${_ts()}] meaningLanguage 变更: ${dictState.currentMeaningLang} -> ${changes.meaningLanguage.newValue}, 释义语言词表重载`);
+      dictState.currentMeaningLang = changes.meaningLanguage.newValue;
+      dictState.meaningWords = null;
+      dictState.meaningWordsLang = null;
+      dictState.meaningWordsPromise = null;
+      dictState.meaningFailAt = 0;
     }
   });
 }

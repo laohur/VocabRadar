@@ -177,7 +177,7 @@ function renderLoadTab() {
   }
   // 词典装载分段（window.__beaverDictTiming 页面侧总账 + __beaverSwTiming SW 内部账）
   // 2026-10-13：IDB 唯一属主是 SW，旧版读 window.__beaverIdbTiming 在内容脚本里永远为空；
-  //   SW 分段账（storage.local 读/meta 对账/IDB 扫库/local 写）现随投影消息回传挂 window。
+  //   SW 分段账（meta 对账/IDB 扫库；第584次起 local 读写字段随 local 缓存退役移除）随投影消息回传挂 window。
   const dt = (typeof window !== 'undefined' && window.__beaverDictTiming) ? window.__beaverDictTiming : null;
   if (dt && (dt.proj > 0 || dt.ranks > 0 || dt.rebuild > 0)) {
     const swt = (typeof window !== 'undefined' && window.__beaverSwTiming) ? window.__beaverSwTiming : null;
@@ -186,8 +186,8 @@ function renderLoadTab() {
       const m = d.ms || {};
       const o = d.idbDetail || {};
       let s = label + ' 源=' + esc(d.src) + '：SW内总' + (m.total || 0) + 'ms'
-        + ' ｜ local读 ' + (m.localRead || 0) + 'ms ｜ meta ' + (m.meta || 0) + 'ms'
-        + ' ｜ IDB ' + (m.idb || 0) + 'ms';
+        + ' ｜ meta ' + (m.meta || 0) + 'ms'
+        + ' ｜ IDB ' + (m.idb || 0) + 'ms';   // 第584次：local读/写段随 local 缓存退役移除
       if (d.src === 'idb') {
         const parts = ['连接' + (o.open || 0)];
         if (o.ranks != null) parts.push('rank' + o.ranks);
@@ -197,7 +197,6 @@ function renderLoadTab() {
         const rows = o.rankRows || o.rows || 0;
         s += '（' + parts.join('/') + 'ms' + (rows ? '，' + rows + '行' : '') + '）';
       }
-      if (m.localWrite) s += ' ｜ local写 ' + m.localWrite + 'ms';
       return s;
     };
     const swNote = swt ? [fmtSw(swt.ranks, 'ranks快道'), fmtSw(swt.full, '整投影')].filter(Boolean).join('<br>') : '';

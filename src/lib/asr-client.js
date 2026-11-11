@@ -38,7 +38,9 @@
 //
 // === 缓存 ===
 //   增量缓存：{segments:[{listenStart,listenEnd,speechStart,speechEnd,
-//   text,chunks}], totalListened, modelSize}，累积超 asrCacheSegmentSec 写 storage，
+//   text,chunks}], totalListened, modelSize}，累积超 asrCacheSegmentSec 写 SW
+//   代管 beaver-dict sub_cache store（第584次迁出 chrome.storage.local——无淘汰
+//   per-video 缓存塞满 10MB 配额，quota 写失败 + 单键读取 44s 病态化），
 //   按产出模型失效（第八十九次）。
 
 // 关系：依赖 ./i18n.js（t）——backend 不可用报错随 UI 语言本地化（20261014 用户令）。
@@ -109,6 +111,14 @@ export async function startASR(opts) {
     throw new Error('startASR: videoElement is required');
   }
 
+  // 第585次防线（asr-flow toggleASR 已加同步重入闸，此处兜底）：重入时旧会话未停——
+  //   直接重置状态会让 startJobPolling 覆盖 _jobId/_jobTimer 而泄漏旧轮询 interval，
+  //   旧新两个 interval 并存重复轮询重复上屏。先停旧会话（stopASR 内清轮询+存缓存）再启动。
+  if (_running) {
+    console.warn('[VocabRadar][asr-client][' + _ts() + '] startASR 重入：上一会话未停止，先停旧会话再启动');
+    try { stopASR(); } catch (e) { /* 停旧失败不阻断新启动 */ }
+  }
+
   // 加载配置
   await loadSegmentConfig();
 
@@ -176,6 +186,9 @@ function _segKey(start, end, text) {
 
 /** 启动定时轮询：立即首轮（缓存命中时首轮即拿全量段）+ 每 JOB_POLL_MS 一次 */
 function startJobPolling(jobId) {
+  // 第585次：先清遗留定时器再建——重入启动（startASR 未先停旧会话）会覆盖 _jobTimer
+  //   泄漏旧 interval，旧新并存重复轮询（兜底防线，正常路径 startASR 已先 stopASR）
+  if (_jobTimer) { clearInterval(_jobTimer); _jobTimer = null; }
   _jobId = jobId;
   _jobAfter = 0;
   _jobListenEnd = 0;
@@ -472,14 +485,14 @@ function pushStatusLocal(stage, info, extra) {
 
 // === 缓存读写 ===
 
-/** 清理指定视频的 ASR 缓存 */
+/** 清理指定视频的 ASR 缓存（经 SW 落 sub_cache store，第584次迁出 storage.local） */
 async function clearASRCache(videoKey) {
   if (!videoKey) return;
   try {
-    const key = `asr_cache_${videoKey}`;
-    await new Promise((r) => chrome.storage.local.remove(key, r));
-    console.log('[VocabRadar][asr-client][' + _ts() + '] 已清理 ASR 缓存:', key);
-  } catch (e) { /* ignore */ }
+    const resp = await sendMessage({ type: 'SUB_CACHE_DEL', kind: 'asr', vid: videoKey });
+    if (resp && resp.ok) console.log('[VocabRadar][asr-client][' + _ts() + '] 已清理 ASR 缓存:', videoKey);
+    else console.warn('[VocabRadar][asr-client][' + _ts() + '] 清理 ASR 缓存失败:', (resp && resp.error) || 'SW 无响应');
+  } catch (e) { console.warn('[VocabRadar][asr-client][' + _ts() + '] 清理 ASR 缓存异常:', e); }
 }
 
 /**
@@ -492,10 +505,13 @@ async function clearASRCache(videoKey) {
 export async function hasASRCache(videoKey) {
   if (!videoKey) return false;
   try {
-    const key = `asr_cache_${videoKey}`;
     // 反思（2026-08-21 第八十九次）：内联读当前模型（同 loadCache，不依赖初始化顺序）
-    const res = await new Promise((r) => chrome.storage.local.get([key, 'asrModelSize'], r));
-    const cached = res[key];
+    //   asrModelSize 仍存 storage.local（小配置键）；缓存载荷经 SW 走 sub_cache（第584次）
+    const [res, resp] = await Promise.all([
+      new Promise((r) => chrome.storage.local.get('asrModelSize', r)),
+      sendMessage({ type: 'SUB_CACHE_GET', kind: 'asr', vid: videoKey })
+    ]);
+    const cached = resp && resp.ok ? resp.v : null;
     if (!cached) return false;
     const curModel = (res.asrModelSize && typeof res.asrModelSize === 'string') ? res.asrModelSize : 'large-v3-turbo';
     // 模型不符的缓存视为无缓存（避免侧栏展示旧模型结果）
@@ -586,18 +602,21 @@ export async function getCachedMeta(videoKey) {
 async function loadCache(videoKey) {
   if (!videoKey) return { segments: [], totalListened: 0, coverage: null };
   try {
-    const key = `asr_cache_${videoKey}`;
     // 反思（2026-08-21 第八十九次）：内联读当前模型——本函数可能在 loadSegmentConfig
     //   之前被调用（侧栏 loadASRCacheIfAny 页面加载路径），不能依赖 _currentModelSize 已初始化。
-    const res = await new Promise((r) => chrome.storage.local.get([key, 'asrModelSize'], r));
-    const cached = res[key];
+    //   asrModelSize 仍存 storage.local（小配置键）；缓存载荷经 SW 走 sub_cache（第584次）。
+    const [res, resp] = await Promise.all([
+      new Promise((r) => chrome.storage.local.get('asrModelSize', r)),
+      sendMessage({ type: 'SUB_CACHE_GET', kind: 'asr', vid: videoKey })
+    ]);
+    const cached = resp && resp.ok ? resp.v : null;
     if (!cached) return { segments: [], totalListened: 0, coverage: null };
     const curModel = (res.asrModelSize && typeof res.asrModelSize === 'string') ? res.asrModelSize : 'large-v3-turbo';
     // 缓存按模型失效——缓存记录的产出模型与当前模型不一致（或旧缓存未记录模型）时
     //   整体丢弃，全部段用当前模型重新识别，避免"切换模型后回放旧模型结果"。
     if (cached.modelSize !== curModel) {
       console.log('[VocabRadar][asr-client][' + _ts() + '] 缓存模型不符（缓存=' + (cached.modelSize || '未知') + ' 当前=' + curModel + '），丢弃旧缓存，将全量重新识别');
-      try { await new Promise((r) => chrome.storage.local.remove(key, r)); } catch (e2) { /* ignore */ }
+      try { await sendMessage({ type: 'SUB_CACHE_DEL', kind: 'asr', vid: videoKey }); } catch (e2) { /* ignore */ }
       return { segments: [], totalListened: 0, coverage: null };
     }
     // 新格式（coverage=backend 覆盖真值，第439次；旧条目无此字段为 null）
@@ -663,16 +682,25 @@ function legacyToSegment(startSec, endSec, chunks, text) {
 async function saveCache(videoKey, cache) {
   if (!videoKey || !cache) return;
   try {
-    const key = `asr_cache_${videoKey}`;
     // 反思（2026-08-21 第八十九次）：缓存记录产出模型，供 loadCache 按模型失效
     // 第439次：coverage（backend 覆盖真值）随条目保存，getASRCoverage 优先消费
     let toSave = { modelSize: _currentModelSize, segments: cache.segments, totalListened: cache.totalListened, coverage: cache.coverage || null };
     if (cache.segments.length > 2000) {
       toSave = { modelSize: _currentModelSize, segments: cache.segments.slice(cache.segments.length - 2000), totalListened: cache.totalListened, coverage: cache.coverage || null };
     }
-    await new Promise((r) => chrome.storage.local.set({ [key]: toSave }, r));
-    console.log('[VocabRadar][asr-client][' + _ts() + '] 缓存写入: ' + toSave.segments.length + ' 段 totalListened=' + toSave.totalListened.toFixed(0) + 's model=' + toSave.modelSize);
-  } catch (e) { /* ignore */ }
+    // 第584次：经 SW 落 beaver-dict sub_cache store（迁出 storage.local——无淘汰
+    //   per-video 缓存塞满 10MB 配额：quota 写失败 + 单键读取 44s 病态化）。
+    const resp = await sendMessage({ type: 'SUB_CACHE_PUT', kind: 'asr', vid: videoKey, v: toSave });
+    if (resp && resp.ok) {
+      console.log('[VocabRadar][asr-client][' + _ts() + '] 缓存写入: ' + toSave.segments.length + ' 段 totalListened=' + toSave.totalListened.toFixed(0) + 's model=' + toSave.modelSize);
+    } else {
+      // 不可遮蔽（第584次）：旧版不查 lastError，配额写失败照样打"缓存写入"假成功——
+      //   现失败显性 warn，因（SW 无响应/IDB 异常）如实带出
+      console.warn('[VocabRadar][asr-client][' + _ts() + '] 缓存写入失败: ' + ((resp && resp.error) || 'SW 无响应') + '（本次段不落盘，下次播放重转）');
+    }
+  } catch (e) {
+    console.warn('[VocabRadar][asr-client][' + _ts() + '] 缓存写入异常:', e);
+  }
 }
 
 /**

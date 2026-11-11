@@ -4,8 +4,9 @@
  * 背景（docs/聊天说话人混淆调研.md）：聊天引用字幕作上下文时，LLM 会把多人
  *   对话误判为一人。元数据（标题/博主名/简介）不能直接解决轮次归属（那是
  *   diarization 的事），但能：①锚定话题压住主题幻觉；②提供身份锚点
- *   （arXiv 2406.06608 实证：提示带人名提升准确性）；③简介常列嘉宾名单，
- *   配合 Speaker N 标签可做真名映射。
+ *   （arXiv 2406.06608 实证：提示带人名提升准确性）。
+ *   2026-11-02 用户裁定"区分说话人效果不好，提示词取消区分，只提醒可能多人混说"：
+ *   原"配合 Speaker N 标签做真名映射"的指令（及其它归属约束）已从元数据块删除。
  *
  * 实现口径：
  *   1. 全部走 DOM/<meta>（内容脚本隔离环境即可读）——不走 ytInitialPlayerResponse/
@@ -163,11 +164,8 @@ export function formatPageMetaBlock(meta) {
 
 /**
  * 组装上下文头部的元数据块（英文，与 chat 默认提示词同语种）
- * 含说话人不确定约束——这是治"多人误判一人"的提示词侧加固：
- *   · 字幕可能来自多位说话人，无 "Speaker N:" 前缀时不得断言单人；
- *   · 博主名只是可能的主讲人/主持人之一，不得把全部发言归给博主；
- *   · 有 "Speaker N:" 前缀（moss diarization）时按标签区分，可结合简介
- *     里的嘉宾名单尝试映射真名，映射不了就保留 N。
+ * 2026-11-02 用户裁定后只留一句轻提醒——字幕可能多人混说，别全当博主一人所说；
+ *   不再要求按 "Speaker N:" 区分、映射真名或点明归属（总结模型做不好，反而错标加戏）。
  * @param {{title,author,desc,source}} meta getVideoMeta() 结果
  * @returns {string} 多行块（以 \n 结尾，供直接拼接在字幕正文前）
  */
@@ -178,14 +176,7 @@ export function formatVideoMetaBlock(meta) {
   if (meta.author) lines.push('Uploader/Channel: ' + meta.author);
   if (meta.desc) lines.push('Description (excerpt): ' + meta.desc);
   lines.push(
-    'Note: The transcript below is video subtitles and may contain MULTIPLE speakers. ' +
-    'Unless segments carry explicit "Speaker N:" prefixes, do not attribute the content ' +
-    'to a single speaker; use timestamps, vocatives and Q/A cues to infer turns cautiously, ' +
-    'and say so when unsure. The uploader/channel above is not necessarily the only speaker. ' +
-    'If "Speaker N:" prefixes are present, treat them as distinct people; you may map them ' +
-    'to real names using the description (e.g. guest lists), otherwise keep "Speaker N". ' +
-    'Sources are mixed: when only some segments carry "Speaker N:" prefixes, the unlabeled ' +
-    'ones (or "Speaker ?") are of UNKNOWN speaker — treat them as potentially distinct ' +
-    'people and never merge them into any labeled speaker.');
+    'Note: The transcript below is video subtitles and may mix MULTIPLE speakers, ' +
+    'so not every statement necessarily comes from the uploader/channel above.');
   return lines.join('\n') + '\n\n';
 }

@@ -89,6 +89,11 @@
   notify_all 重新遴选（防多等待者多等一个心跳）。同步 multipart 转写
   （api/asr.py 两共享端点）此前无限并发，本次经 hold_sync_slot 纳入同一
   池排队——同步请求无轮询响应点，标 kind=sync 不参与抢占（占位到完成）。
+- 第574次（2026-11-04 OOM 教训，用户裁定「改为双路」+「下载完成之后只有
+  要处理时候才加载」）：并行默认 4→2（config.DEFAULT_SLOTS 唯一出处，与
+  llm.parallel / translate_llm.parallel 共用）；转写槽仅围转写阶段——URL
+  任务官方字幕探测与下载不占槽，下载完成要上场转写时才进池排队（文件源
+  与同步 multipart 无下载段，语义不变）。
 - 第564次窗口合并：相邻覆盖间隔 < 3s 且合并后 ≤max_window_sec 先并入同窗
   （切窗逻辑在 asr_tc.split_windows，窗口参数按卡）。
 """
@@ -310,12 +315,13 @@ def _net(job, action, url=None):
 
 
 def _slots_limit(asr_engine):
-    """转写并发上限：asr.job_slots 配置值（默认 4，下限 1）。传引擎实例取
-    cfg（put_config 热更后引擎 cfg 已指向新配置，槽位随保存即时生效）。"""
+    """转写并发上限：asr.job_slots 配置值（默认 config.DEFAULT_SLOTS=2，
+    下限 1）。传引擎实例取 cfg（put_config 热更后引擎 cfg 已指向新配置，
+    槽位随保存即时生效）。"""
     try:
-        return max(1, int(asr_engine.cfg.get("job_slots", 4)))
+        return max(1, int(asr_engine.cfg.get("job_slots", config.DEFAULT_SLOTS)))
     except (AttributeError, TypeError, ValueError):
-        return 4
+        return config.DEFAULT_SLOTS
 
 
 def _acquire_slot(job, asr_engine):
@@ -378,11 +384,8 @@ def _maybe_preempt_locked(asr_engine):
 
 
 def _run_url(job, asr_engine):
-    _acquire_slot(job, asr_engine)
-    try:
-        _pipeline_url(job, asr_engine)
-    finally:
-        _release_slot(job)
+    # 第574次：占槽移入 _pipeline_url 转写段（下载阶段不占转写槽，见该函数）
+    _pipeline_url(job, asr_engine)
 
 
 def _run_file(job, asr_engine):
@@ -409,7 +412,7 @@ def release_sync_slot(token):
 
 def _pipeline_url(job, asr_engine):
     # 第441次（用户裁定「任务执行前要打印」）：获执行权开跑时打一条
-    #   （排队结束的明确标志，与受理日志区分开）。
+    #   （第574次起即下载开始标志——转写槽在下载完成后才排队，见下方注释）。
     log.info("ASR 任务 %s 开始执行：url=%s key=%s",
              job["id"], job["url"], job["cache_key"])
     tmpdir = tempfile.mkdtemp(prefix="asrjob_")
@@ -457,7 +460,14 @@ def _pipeline_url(job, asr_engine):
                 info, audio_path = _ytdlp_download(job, tmpdir)
             video_id = info.get("id")
         _check_cancel(job)  # 下载完成 → 转写前的响应点（下载中取消到此后生效）
-        _transcribe(job, asr_engine, audio_path, video_id=video_id)
+        # 第574次：转写槽仅在转写阶段占用（用户裁定「下载完成之后只有要处理
+        #   时候才加载，不要提前占用」）——官方字幕探测与下载不再占槽，下载完
+        #   成、要上场转写时才进槽位池排队。
+        _acquire_slot(job, asr_engine)
+        try:
+            _transcribe(job, asr_engine, audio_path, video_id=video_id)
+        finally:
+            _release_slot(job)
     except _JobCancelled as e:  # 第513次：抢占让位，info 级日志（非故障）
         job["status"] = "failed"
         job["error"] = str(e)

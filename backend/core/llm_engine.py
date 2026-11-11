@@ -583,11 +583,12 @@ class LlmEngine:
         self._cl_cache = None  # 预下载落盘（成败皆然）缓存清单即失效，installed/离线直启即时刷新
 
     def _parallel(self):
-        """llama-server 并行槽位数（-np）：配置值，下限 1，默认 4。"""
+        """llama-server 并行槽位数（-np）：配置值，下限 1，默认 config.DEFAULT_SLOTS
+        （并行路数唯一出处，与 asr.job_slots 共用）。"""
         try:
-            return max(1, int(self.cfg.get("parallel", 4)))
+            return max(1, int(self.cfg.get("parallel", config.DEFAULT_SLOTS)))
         except (TypeError, ValueError):
-            return 4
+            return config.DEFAULT_SLOTS
 
     def _ctx_total(self):
         """注入 llama-server 的总 ctx：配置 ctx × 并行槽位（llama-server 把
@@ -606,7 +607,7 @@ class LlmEngine:
         --host/--port/--ctx-size/-np 强制配置值（后端反代依赖；ctx 按
         parallel 放大注入——llama-server 把总 ctx 均分各槽，ctx×np 后每槽
         上下文=配置 ctx）；--jinja/--parallel 缺失追加（reasoning_content
-        链路依赖 / 并发槽位默认 4）；-m/--mmproj/-hf 等模型旗标与 --temp
+        链路依赖 / 并发槽位默认 2=DEFAULT_SLOTS）；-m/--mmproj/-hf 等模型旗标与 --temp
         等采样旗标一律保留命令声明值，仅采样在命令未含时按 card.sampling
         注入；其余旗标逐 token 透传。command 空/解析失败返回 None，调用方报错。"""
         raw = str((card or {}).get("command") or "").strip()

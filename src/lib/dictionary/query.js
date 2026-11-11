@@ -13,6 +13,9 @@
 
 import { dictState, DEFAULT_SOURCE_LANG } from './state.js';
 import { _loadDict } from './projection.js';
+// 第581次：释义语言词表懒装载（isMeaningLangWord 首次判定触发；word-loader 仅依赖
+//   state.js，无环）
+import { ensureMeaningWords } from './word-loader.js';
 // 反思（2026-08-08 第三次）：用户要求直接改 lemmatizer.js，不保留错误逻辑。
 //   lemmatizer.js 已重写为基于 diverse-lemmas，不再有自制后缀剥离规则。
 //   此处直接从 lemmatizer.js 导入。
@@ -26,9 +29,14 @@ import { getWord, getWordsBatch, updateFields, countTranslationEntries, lemmasSi
 //   needsMaps 决策点（IDB 直读 vs Maps 组装写回）计数 rank/lemma/tags 来源，
 //   由调用方把当前批次账本传进来（可选，其他调用方不传即不计数）。
 import { incField } from '../dict-stats.js';
+// 2026-11-04：词典外单词日志接入调试阀门（用户："都不注释表外单词，那还扫啥"）——
+//   annotateOov=false 时扫描层本就跳过表外词（scan.js queryWord 不注释/不翻译/不收集），
+//   该日志纯属流水，默认静默；引导页"调试日志"开关打开后才打印。
+import { isDebugLog } from '../log-flag.js';
 
 // 反思（2026-08-18 第七十四次）：打印只按用户定的三种情形：
-//   ①第一次查询词典（_firstLookupLogged）②词典外单词（_oovLogged）③词典中没有的属性（_asmLogged）
+//   ①第一次查询词典（_firstLookupLogged）②词典外单词（_oovLogged，2026-11-04 起挂 debugLog 阀门）
+//   ③词典中没有的属性（_asmLogged）
 const _firstLookupLogged = new Set();
 const _oovLogged = new Set();
 const _asmLogged = new Set();
@@ -37,6 +45,27 @@ const _lemmaHealDone = new Set();
 
 function _ensureInit() {
   if (!dictState.loadPromise) _loadDict().catch(() => {});
+}
+
+/**
+ * 释义语言词表命中判定（第581次，用户裁定"扫描生词的时候，剔除释义语言表"——
+ *   取代第580次 isSameLangDef 多道判定，简单普世）。
+ * 规则：学习语言文本里的词若在释义语言词表里也存在（中日同形汉字词/同源词等），
+ *   用户本就认识 → 不算生词。调用方（生词认定层）据此剔除该词。
+ * 前提：学习语言≠释义语言（同语言学习不判）；词表未就绪时放行并触发懒装载
+ *   （fire-and-forget，与词典冷装载期不产注释的既有哲学一致——如实不遮蔽，
+ *   装载就绪后从下一批扫描起生效；失败 60s 冷却，见 ensureMeaningWords）。
+ * @param {string} word 小写单词
+ * @returns {boolean} 释义语言词表命中返回 true
+ */
+export function isMeaningLangWord(word) {
+  const meaning = dictState.currentMeaningLang;
+  if (!meaning || meaning === dictState.currentLearnLang) return false;
+  if (dictState.meaningWordsLang !== meaning) {
+    ensureMeaningWords(meaning);
+    return false;
+  }
+  return !!(dictState.meaningWords && dictState.meaningWords.has(String(word || '').toLowerCase()));
 }
 
 // 词典初始化（2026-08-18 第七十三次）：插件初始化时由 startHint/web-sidebar 等入口
@@ -171,7 +200,10 @@ export function lookup(word) {
       }
     }
     // ② 词典外单词（词典无记录，词形还原后也无记录）
-    if (!dictState.quietBatch && !_oovLogged.has(lower)) { _oovLogged.add(lower); console.log(`[VocabRadar][dictionary] 词典外单词 "${lower}"`); }
+    // 2026-11-04：挂 debugLog 阀门（用户："都不注释表外单词，那还扫啥"）——
+    //   annotateOov=false 时扫描层直接跳过表外词（scan.js queryWord L946），
+    //   本日志默认不打，引导页"调试日志"开关打开后可见。
+    if (!dictState.quietBatch && isDebugLog() && !_oovLogged.has(lower)) { _oovLogged.add(lower); console.log(`[VocabRadar][dictionary] 词典外单词 "${lower}"`); }
     return null;
   }
 

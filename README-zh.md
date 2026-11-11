@@ -19,7 +19,7 @@ VocabRadar 是 Chrome / Edge / Firefox 的浏览器扩展。它扫描你正在�
 - **逛网页学词**——任意网页正文的生词高亮显示，悬停查看释义，右键可查词；侧栏汇总本页生词与例句。
 - **单词卡片**——悬浮、右键、侧栏内嵌三种卡片统一显示词阶、标签、释义，以及同族词汇和按语义相似度排序的**相关词汇**。
 - **没字幕也能学**——装上可选的免费**本地配套程序**后，无字幕视频、录音、上传的音视频都在本机转写成可学文本（faster-whisper / Qwen3-ASR / MOSS / whisper.cpp，在配套程序里选引擎）；OCR 识别视频帧文字（硬字幕、幻灯片），走配套程序或你自己的 OpenAI / Anthropic 兼容 Key。不装配套程序，其余功能照常可用。
-- **AI 对话**——内置对话窗，可用免费模型或你自己配置的 OpenAI / Anthropic 兼容 Key，结合上下文查词和讨论。
+- **AI 对话**——内置对话窗，可用本地配套程序的模型、河狸后端或你自己配置的 OpenAI / Anthropic 兼容 Key，结合上下文查词和讨论。
 - **可选本地配套程序**——自己在本机跑的 Python 服务（`127.0.0.1:7777`）：本地 LLM 对话、语音转写、OCR、离线翻译（本地 Hy-MT2 / LMT-60 模型）与音视频/字幕下载。安装 `python backend/scripts/install.py`，启动 `python backend/app.py`。
 - **配套练习与体验**——把整理的页面和卷轴推送到 [vocabradar.com](https://vocabradar.com)，进行复习与练习。
 

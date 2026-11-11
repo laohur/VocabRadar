@@ -335,94 +335,19 @@ export async function getLangProjection(lang) {
 //      瞬间发消息唤醒 SW——比 document_idle 主脚本提前数秒触发预热（「一打开网页就读取」）。
 // 防并发：同一唤醒周期共用一个 in-flight Promise；失败静默（预热失败不影响按需读取）。
 
-// === 第二百零三次引入、第二百零六次升级：投影的 chrome.storage.local 二级缓存 ===
-// storage.session 只跨 SW 重启，每浏览器会话仍要首次扫库（Firefox 实测 5.8~11.2s，
-//   且"第一个页面一直在扫"即此）；改 storage.local 跨会话存活——词典内容变化经
-//   失效点删键，此后首开页面即命中（读 ~2MB 键 + 消息传输，百 ms 级）。
-// 2026-10-13 重构（用户实测 1.6MB 单键 get 26.2s，ranks 一跳累计 196s）：
-//   旧设计所有语言塞一个键 projCache={en,pt,...}，每次读缓存都全量 get+JSON 解析，
-//   失效更是"读全量→删一桶→写全量"（重建每 1200 条写块触发一次，40+ 次读改写）。
-//   新设计每语言一键 'projCache:<lang>'：读只解一个语言、失效走单键 remove。
-//   旧单键 projCache 不做迁移（数据可从 IDB 重扫复取），后台一次性删除（见
-//   cleanupLegacyProjCache），新键由 IDB 扫库后自然回填。
-// 慢存储熔断：单键读取超过 PROJ_LOCAL_SLOW_MS 即判定本机 storage.local 后端病态
-//   （LevelDB 膨胀/杀软扫盘等，正常 1.6MB 应为几十 ms），本会话投影缓存整体出局，
-//   全走 IDB+内存——在健康机器上缓存照常生效（火狐慢盘用户仍靠它省 5~11s 扫库）。
-// 配额受限（Firefox local ~5MB / Chrome 10MB，投影约 2MB/语言）时静默跳过，回退扫库。
-const PROJ_LOCAL_PREFIX = 'projCache:';
-const PROJ_LOCAL_SLOW_MS = 3000;
-let _projLocalDisabled = false;   // 熔断标记（SW 会话级；SW 重醒重新探测）
+// === 第二百零三次引入、第二百零六次升级的投影 chrome.storage.local 二级缓存——
+//   第584次退役 ===
+// 曾两度重构（单键 blob → 每语言一键 'projCache:<lang>' + 慢存储熔断），最终用户
+//   实测（第584次用户日志诊断）实证其在本机收益为负：storage.local 被 asr_cache_*/ocr_cache_*
+//   无淘汰缓存塞满 10MB 配额后，单键 get 退化到 44.2s（同一时刻 IDB 扫库仅 2.8s），
+//   加上 ~4MB/语言的写入与配额风险，缓存层反成最大瓶颈。退役后投影只留两级：
+//   SW 内存 _projCache + IDB（权威），读侧 IDB 扫库秒级，写侧零 storage.local 触碰。
+//   遗留键（旧单键 blob 'projCache' + 每语言 'projCache:<lang>'）由 lifecycle.js
+//   字幕缓存迁移 IIFE 统一清扫（subCacheMigratedV1 标记，幂等）。
 
-async function projLocalGet(lang) {
-  if (_projLocalDisabled) return null;
-  // 第二百一十次（火狐重症根因）：缓存命中必须带 **built** 标记——meta 读取偶发失败
-  //   会产出缺 built 的残缺投影，一旦落盘，每个页面都判"缺 __built__"而触发源重建，
-  //   重建的逐块写库把 SW 埋掉（实测：词典就绪永不到来、查询饿死、词表 0）。
-  //   读侧拒绝无 built 条目＝毒缓存自愈（按 miss 走新扫库，built 后覆盖写回）。
-  const key = PROJ_LOCAL_PREFIX + lang;
-  const _t = performance.now();
-  try {
-    const res = await chrome.storage.local.get(key);
-    const _cost = performance.now() - _t;
-    if (_cost > PROJ_LOCAL_SLOW_MS) {
-      _projLocalDisabled = true;
-      console.warn(`[VocabRadar][word-db] storage.local 投影读取 ${Math.round(_cost)}ms > ${PROJ_LOCAL_SLOW_MS}ms（${key}）——本会话熔断投影 local 缓存，改走 IDB+内存（健康机器应为百 ms 内；检查磁盘/杀软对扩展 LevelDB 的扫描）`);
-      return null;
-    }
-    const v = res && res[key];
-    return (v && v.built && v.ranks && Object.keys(v.ranks).length > 0) ? v : null;
-  } catch (e) { return null; }
-}
-
-function projLocalSet(lang, proj) {
-  if (_projLocalDisabled) return;
-  try {
-    const r = chrome.storage.local.set({ [PROJ_LOCAL_PREFIX + lang]: proj });
-    if (r && typeof r.catch === 'function') r.catch(() => { /* 配额受限等静默 */ });
-  } catch (e) { /* ignore */ }
-}
-
-function projLocalDel(lang) {
-  if (_projLocalDisabled) return Promise.resolve();
-  try {
-    const r = chrome.storage.local.remove(PROJ_LOCAL_PREFIX + lang);
-    if (r && typeof r.catch === 'function') { r.catch(() => {}); return r; }
-    return Promise.resolve();
-  } catch (e) { return Promise.resolve(); }
-}
-
-async function projLocalClearAll() {
-  if (_projLocalDisabled) return;
-  try {
-    // 每语言一键后无全量桶可删：get(null) 过滤本前缀键批量 remove（仅手动清库用，罕见）。
-    const all = await chrome.storage.local.get(null);
-    const keys = Object.keys(all || {}).filter((k) => k.indexOf(PROJ_LOCAL_PREFIX) === 0);
-    if (keys.length) await chrome.storage.local.remove(keys);
-  } catch (e) { /* ignore */ }
-}
-
-// 旧版单键 blob（projCache={en,...}）一次性清理：不读不迁，直接删键——数据可由 IDB
-//   重扫复取，旧 blob 在新代码里永远不会再被读。storage 标记 projCacheV2 防 SW 反复
-//   重醒重复发删除；模块布尔防本 SW 会话重复。清理本身在 warmup 末尾 fire-and-forget，
-//   绝不阻塞投影取数（即便删除操作在病态 storage 上排队，也只占后台）。
-let _legacyCleanupStarted = false;
-function cleanupLegacyProjCache() {
-  if (_legacyCleanupStarted) return;
-  _legacyCleanupStarted = true;
-  Promise.resolve().then(async () => {
-    try {
-      const flag = await chrome.storage.local.get('projCacheV2');
-      if (flag && flag.projCacheV2) return;
-      await chrome.storage.local.remove('projCache');
-      await chrome.storage.local.set({ projCacheV2: 1 });
-      console.log('[VocabRadar][word-db] 旧版单键 projCache blob 已清理（改每语言一键）');
-    } catch (e) { /* SW 重醒后重试，幂等 */ }
-  });
-}
-
-/** 投影读取唯一入口：_projCache 命中直返 → storage.local 二级缓存次之 → 扫库并填两级缓存
+/** 投影读取唯一入口：_projCache 命中直返 → IDB 扫库并填内存缓存
  * （warmup 与消息路径共用）。同语言在途去重：warmup 与消息路径共用一个 Promise，
- * 避免两条路径并发各读一次 storage.local（2026-10-13 用户实测两次 26s 串行叠加）。 */
+ * 避免两条路径并发各扫一次库（2026-10-13 用户实测两次 26s 串行叠加）。 */
 const _loadProjInflight = new Map();
 function loadProjCached(lang) {
   let p = _loadProjInflight.get(lang);
@@ -438,7 +363,7 @@ async function _loadProjCachedInner(lang) {
   // 2026-10-13：分段计时——用户实测 ranks 一跳 196s（页面侧只见"投影读取"总账，
   //   SW 内部 storage.local 读 / meta 对账 / IDB 扫库 / local 回写各占多少是黑盒）。
   //   结果随 proj._diag.ms 回传页面诊断窗，SW 控制台另打一行汇总。
-  const _ms = { localRead: 0, meta: 0, idb: 0, localWrite: 0, total: 0 };
+  const _ms = { meta: 0, idb: 0, total: 0 };
   let _idbDetail = null;
   const _tAll = performance.now();
   let proj = _projCache.get(lang);
@@ -450,14 +375,6 @@ async function _loadProjCachedInner(lang) {
     proj = null;
   }
   if (proj) console.log(`[VocabRadar][word-db] 整投影命中内存缓存（${proj.built ? Object.keys(proj.ranks).length + ' 词' : '未构建态'}）`);
-  if (!proj) {
-    // 第二百零六次：先查 storage.local（跨会话存活），未命中才扫库
-    let _t = performance.now();
-    proj = await projLocalGet(lang);
-    _ms.localRead = Math.round(performance.now() - _t);
-    _src = 'local';
-    if (proj) console.log(`[VocabRadar][word-db] 整投影命中 local 缓存（${Object.keys(proj.ranks).length} 词，读取 ${_ms.localRead}ms）`);
-  }
   // 第三百四十五次：meta 对账——缓存投影声称 built=true 而 meta 无构建记录 = 远古毒投影。
   //   实证（用户诊断脚本）：meta 表全空、d_rank 仅 2263 条（残库），而 local 躺着 built=true
   //   投影（expected 28811/dv 0）劫持 ranks FAST PATH 五轮（340-334），库残缺真相被掩盖。
@@ -487,44 +404,21 @@ async function _loadProjCachedInner(lang) {
       throw e;
     }
     _ms.idb = Math.round(performance.now() - _t);
-    try {
-      // 第二百一十次：只落盘 **built** 投影（meta 读取偶发失败产出的残缺投影绝不落盘，
-      //   否则每个页面都会判"缺 __built__"而重建，SW 被逐块写库埋掉——火狐重症根因）
-      // 第三百四十三次：_partial（分表读取降级）投影同样禁止落盘——坏段不固化，
-      //   每次装载重扫重打 error，症状持续可见（不掩耳盗铃）；内存照常缓存（会话内不重扫）。
-      if (!proj || !proj.built) {
-        console.warn('[VocabRadar][word-db] 投影缺 built 标记，跳过 local 缓存（防毒化）');
-      } else if (proj._partial) {
-        console.warn('[VocabRadar][word-db] 投影含降级空段(_partial)，跳过 local 缓存（坏段不固化，见上方 error 日志）');
-      } else {
-        // 第二百零九次：写入前体积保险——单语言投影超 4MB（JSON 序列化后）不写
-        // storage.local（Firefox local 配额约 5MB，超限写入行为不可控），只留内存缓存。
-        // 2026-10-13：每语言单键直写（不再读全量 blob 改一桶写回）；_diag 瞬时测量不落盘。
-        const _tW = performance.now();
-        const probe = JSON.stringify(proj);
-        if (probe.length <= 4 * 1024 * 1024) {
-          const { _diag, ...persist } = proj;
-          void _diag;
-          projLocalSet(lang, persist);
-        } else {
-          console.warn('[VocabRadar][word-db] 投影过大（' + probe.length + ' 字符）跳过 local 缓存，仅内存');
-        }
-        _ms.localWrite = Math.round(performance.now() - _tW);
-      }
-    } catch (e) { /* ignore */ }
+    // 第584次：storage.local 二级缓存退役（本机单键 get 44.2s 病态化实证收益为负），
+    //   不再落盘——投影只留内存 _projCache + IDB 权威两级；built/_partial 校验语义
+    //   由读侧 meta 对账与扫库异常路径保持（残缺投影本就不落盘，如今连盘都没了）。
   }
   _ms.total = Math.round(performance.now() - _tAll);
   // 第三百四十五次：诊断载荷随投影回传页面（SW 控制台页面看不到，五轮排障盲区）——
-  //   Stage 2 据此打一行日志，命中来源（mem/local/idb）与 meta 对账结果一步可见。
-  //   2026-10-13：再加 ms 分段账（local读/meta对账/IDB扫库/local写/总），IDB 扫库
-  //   另带连接/三表/meta 明细——196s 卡哪一跳直接可读。
+  //   Stage 2 据此打一行日志，命中来源（mem/idb）与 meta 对账结果一步可见。
+  //   2026-10-13：ms 分段账（meta对账/IDB扫库/总），IDB 扫库另带连接/三表/meta 明细
+  //   ——196s 卡哪一跳直接可读；584 起 local 读写字段随缓存退役移除。
   if (proj) proj._diag = { src: _src, metaBuilt: _metaBuilt, ms: _ms, idbDetail: _idbDetail };
   _projCache.set(lang, proj);
   try {
     const _o = _idbDetail || {};
-    console.log(`[VocabRadar][word-db] 投影取数(${lang}) 源=${_src} 总${_ms.total}ms ｜ local读 ${_ms.localRead}ms ｜ meta对账 ${_ms.meta}ms ｜ IDB ${_ms.idb}ms`
-      + (_idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0}+${_o.lemmaRows || 0} 行）` : '')
-      + ` ｜ local写 ${_ms.localWrite}ms`);
+    console.log(`[VocabRadar][word-db] 投影取数(${lang}) 源=${_src} 总${_ms.total}ms ｜ meta对账 ${_ms.meta}ms ｜ IDB ${_ms.idb}ms`
+      + (_idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0}+${_o.lemmaRows || 0} 行）` : ''));
   } catch (e) { /* ignore */ }
   return proj;
 }
@@ -563,9 +457,6 @@ export async function warmupDictProjection() {
       return { lang, ok: true, ms: Date.now() - t0 };
     } catch (e) {
       return { lang, ok: false, ms: Date.now() - t0 };
-    } finally {
-      // 旧版单键 blob 后台清理（不 await，不阻塞预热回执）
-      cleanupLegacyProjCache();
     }
   })();
   return _warmupPromise;
@@ -774,8 +665,7 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
       }
       case 'WORD_DB_CLEAR_LANG': {
         const cleared = await idbClearByLang(msg.lang);
-        _projCache.delete(msg.lang);
-        projLocalDel(msg.lang);   // 第二百零六次：local 二级缓存同步失效
+        _projCache.delete(msg.lang);   // 第584次：local 二级缓存已退役，仅内存失效
         // 第561次五轮：rank→word 反查缓存随词典清库失效（相关词汇近邻表行对齐依赖）
         invalidateRelRankIndex(msg.lang);
         sendResponse({ ok: true, cleared });
@@ -800,7 +690,7 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
         //   （用户机器实测 26.2s/次），首屏高亮被病态 storage 后端绑死 196s。IDB 是
         //   真相源，built 随 meta 同读，毒投影对账也不再需要。分段计时随 _diag 回传。
         try {
-          const _ms = { localRead: 0, meta: 0, idb: 0, total: 0 };
+          const _ms = { meta: 0, idb: 0, total: 0 };   // 第584次：localRead 字段随 local 缓存退役移除
           let _idbDetail = null;
           const _tAll = performance.now();
           // 第三百四十五次：内存切片候选过 meta 对账（远古毒投影曾劫持 FAST PATH 五轮）
@@ -845,19 +735,15 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
           await idbBulkWrite(msg.lang, msg.entries || [], msg.final ? msg.expected : undefined,
             msg.final ? msg.dataVersion : undefined);
           // 2026-10-13：缓存失效只在末块做一次。旧版每个 1200 条写块都失效——
-          //   projLocalDel 当年是"读全量 blob→删一桶→写全量"，全量重建 40+ 块即
+          //   当年 local 缓存是"读全量 blob→删一桶→写全量"，全量重建 40+ 块即
           //   40+ 次全量读改写（用户病态 storage 上单次 26s，累计十几分钟占满 storage
-          //   队列）；即便新单键 remove，逐块删也无必要——写库中途 local 里是上一版
-          //   完整投影，被读到是可用旧数据，末块随即失效并回填新版。
+          //   队列）。第584次 local 二级缓存退役，末块只需失效内存投影。
           if (msg.final && msg.lang) {
             _projCache.delete(msg.lang);
-            // await 删除完成再回填：否则回填的 local 读可能抢先读到旧键（旧版数据
-            //   同样能过 meta 对账），把新投影覆盖成旧数据（2026-10-13 顺手修竞态）。
-            await projLocalDel(msg.lang);
           }
-          // P0-②（2026-09-04）：末块写完后主动 loadProjCached 回填两级缓存——建完即回填，
+          // P0-②（2026-09-04）：末块写完后主动 loadProjCached 回填内存缓存——建完即回填，
           //   避免重建后首个页面全表扫库。此处 SW 正热，扫一次填缓存（await，代价落进
-          //   重建后台，对用户不可见）；之后首载命中 storage.local 单键（百 ms 级）。
+          //   重建后台，对用户不可见）。
           if (msg.final && msg.lang) {
             const _tRefill = Date.now();
             try {
@@ -913,7 +799,7 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
       case 'WORD_DB_PROJ_CACHE_INVALIDATE': {
         // 第一百五十二次（用户架构"前端直写 DB，后台仅刷新缓存"）：CS 直写成功后
         // 通知 SW 失效该语言内存投影缓存--SW 只做缓存一致性，不再承担数据通道。
-        if (msg.lang) { _projCache.delete(msg.lang); projLocalDel(msg.lang); }   // 第二百零六次：两级缓存同步失效
+        if (msg.lang) { _projCache.delete(msg.lang); }   // 第584次：local 缓存退役，仅内存失效
         sendResponse({ ok: true });
         return true;
       }
@@ -926,8 +812,7 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
       }
       case 'WORD_DB_CLEAR_ALL':
         await idbClearAll();
-        _projCache.clear();
-        projLocalClearAll();   // 第二百零六次：local 二级缓存同步整清
+        _projCache.clear();   // 第584次：local 缓存退役，仅内存整清
         invalidateRelRankIndex(null);   // 第561次五轮：rank→word 反查缓存整清
         sendResponse({ ok: true });
         return true;

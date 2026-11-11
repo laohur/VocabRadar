@@ -275,6 +275,60 @@ export async function loadWordfreq(lang) {
 }
 
 /**
+ * 释义语言词表装载（第581次，用户裁定"扫描生词的时候，剔除释义语言表"）
+ * 用途：学习语言文本里的词若在释义语言词表里也存在（中日同形汉字词/同源词等），
+ *   用户本就认识 → 扫描生词时直接剔除。词表复用 loadWordfreq(lang) 同源链路
+ *   （SW 代理三源回退 + SHA-256 校验 + cBpack 解码），仅取成员构建 Set，
+ *   不写词典（与"装载函数产物送入词典"不同——本词表不是词典字段，是扫描过滤器）。
+ * 副作用回收：loadWordfreq 成功尾部会写 dictState.maxRank（学习语言词频上界口径），
+ *   此处装载前后保存/还原，避免释义语言词数覆盖学习语言上界。
+ * 单例与冷却：同语言在途复用（_lang 标记防旧轮误碰）；失败（空包/异常）记
+ *   meaningFailAt 60s 冷却，防每个生词判定都触发重拉风暴；语言/档位变更由
+ *   state.js 监听清状态后自然重装。
+ * @param {string} lang 释义语言代码
+ * @returns {Promise<Set<string>|null>} 成功返回词表 Set；失败/冷却中返回 null
+ */
+export function ensureMeaningWords(lang) {
+  if (dictState.meaningWordsLang === lang && dictState.meaningWords) {
+    return Promise.resolve(dictState.meaningWords);
+  }
+  if (dictState.meaningWordsPromise && dictState.meaningWordsPromise._lang === lang) {
+    return dictState.meaningWordsPromise;
+  }
+  if (Date.now() - (dictState.meaningFailAt || 0) < 60000) {
+    return Promise.resolve(null);
+  }
+  const p = (async () => {
+    const savedMaxRank = dictState.maxRank;
+    try {
+      console.log(`[VocabRadar][dictionary][${_ts()}] 释义语言词表[${lang}] 开始装载（生词扫描剔除用，源链路与词频一致）`);
+      const map = await loadWordfreq(lang);
+      if (!map.size) {
+        dictState.meaningFailAt = Date.now();
+        console.warn(`[VocabRadar][dictionary][${_ts()}] 释义语言词表[${lang}] 装载失败（空包，原因见上方 wordfreq 日志），剔除规则暂不启用，60s 后可重试`);
+        return null;
+      }
+      const set = new Set(map.keys());
+      dictState.meaningWords = set;
+      dictState.meaningWordsLang = lang;
+      console.log(`[VocabRadar][dictionary][${_ts()}] 释义语言词表[${lang}] 就绪: ${set.size} 词（扫描时命中即剔除，不算生词）`);
+      return set;
+    } catch (e) {
+      dictState.meaningFailAt = Date.now();
+      console.warn(`[VocabRadar][dictionary][${_ts()}] 释义语言词表[${lang}] 装载异常: ${e}，剔除规则暂不启用，60s 后可重试`);
+      return null;
+    } finally {
+      dictState.maxRank = savedMaxRank;
+    }
+  })();
+  p._lang = lang;
+  dictState.meaningWordsPromise = p;
+  // 失败后清在途单例（冷却期满可重试）；成功不动（meaningWordsLang 已标记就绪）
+  p.then((r) => { if (!r && dictState.meaningWordsPromise === p) dictState.meaningWordsPromise = null; });
+  return p;
+}
+
+/**
  * 加载 wordlists.jsonl 词表标签（装载函数，与词典无关--仅初始化或词典数据缺失/不全时启用）
  * 反思（2026-08-20 第八十五次）：词表标签不是独立缓存，而是词典字段（words store 记录 tags 字段）。
  *   装载完成由 _loadDict 送入词典，此后页面加载只从词典投影读，本函数仅词典缺数据时执行。

@@ -1,22 +1,29 @@
 // =============================================================================
-// 翻译包引擎（第561次起；第563次改站点源；第569次修落库顺序/解码分流；第570次三源链）
+// 翻译包引擎（第561次起；第563次改站点源；第569次修落库顺序/解码分流；第570次三源链；
+//   第588次曾删站点支路，第589次用户定序纠正：hf → hf-mirror → 站点 三源全保留）
 // 职责：把离线翻译包下载、校验、解码后批量写入词典 d_trans 分表（translationLang=
 //   meaning）——此后 translator 首层词典缓存即命中（getWordCached 按 translationLang
 //   校验语言对）。泛化内置英中翻译包（loadBuiltinEnZh，本地 en→zh）到全语言对。
 // 权威源口径（分轮裁定）：
 //   en→zh 用内置包（第561次五轮"英中翻译包用之前的"，本引擎对该语言对直接跳过）；
 //   其余语言对在线包覆盖写为权威（"新增的放 CDN，之前文件依旧在"）。
-// 源链（第570次，用户裁定"先找hf，其次找网站"；结构与 sw/wf.js 词频源链同构）：
-//   ①hf-mirror——HF 数据集 vocabradar/WordTranslation（data/<src>_<dst>.jsonl.gz，
-//     files.json bytes+SHA-256 校验；匿名主源，国内可达稳定）；
-//   ②站点——siteUrl()/data/<src>/translations_<dst>.json.gz + manifest.json
-//     （第563次形态，totalEntries 校验，静态直链）；
-//   ③huggingface.co 直连——殿后（国内常不可达，实测 HTTP 000 超时）。
+// 源链（第589次用户定序"数据源顺序是hf，hf-mirror, 站点"：①HF 直连 ②镜像 ③站点；
+//   第588次误删站点支路已恢复，第570次"先找hf"语义落实为直连优先，结构与 sw/wf.js 同构）：
+//   ①huggingface.co 直连——HF 数据集 vocabradar/WordTranslation（data/<src>_<dst>.jsonl.gz，
+//     files.json bytes+SHA-256 校验；官方源优先）；
+//   ②hf-mirror——同数据集镜像（国内可达稳定）；
+//   ③站点——siteUrl()/data/<src>/translations_<dst>.json.gz + manifest.json
+//     （第563次形态，totalEntries 校验，静态直链）。
 //   逐源失败如实日志（URL+原因）后落下一源，不熔断；成功源随 rec.src 记档，
 //   30 天对账回同源（"对账按安装来源回同源"，wf 同口径）。
+//   释义语言门控（原 PACK_DST en/zh）撤销：HF 两源全量 162 对覆盖 42 语双向，
+//   任意合法语言对都尝试拉包（内置 en→zh 仍优先跳过）；站点仅备 en/zh，
+//   其余语言对站点 404 即如实落下一源。
+//   旧版站点原件兼容：已入库的 site 原件在 30 天内照常按站点格式解码使用；
+//     过期对账回站点源比对 generatedAt（第589次站点支路恢复，原路对账）。
 // 校验（用户裁定"哪个源出来的用哪个源的校验"，wf 同款）：
 //   HF 源 = files.json bytes+SHA-256 双比对（截断/篡改即弃，清单与文件同源）；
-//   站点源 = manifest.totalEntries 与解包键数严格相等（第563次裁定沿用）；
+//   站点源（仅存量原件解码用）= manifest.totalEntries 与解包键数严格相等；
 //   外加 gzip/magic 与 JSON 结构校验。
 // 第569次修复（站点 Content-Encoding: gzip 事故，实测根因）：站点静态服务 .gz 带
 //   CE:gzip 时浏览器 fetch 强制自动解压，fetchBuf 到手的是明文 JSON——旧码把它当
@@ -57,20 +64,20 @@ const PACK_FETCH_TIMEOUT_MS = 30000;
 // manifest/files.json 小文件超时（10s，同 wf.js 的小 json 口径）
 const MANIFEST_TIMEOUT_MS = 10000;
 // 站点只发布 en/zh 两种释义语言的翻译包（契约 §7.1 数据集边界）；
-//   其余释义语言端点上本就无包，直接跳过，不去打 404（避免 10min 退避噪声）。
-const PACK_DST = new Set(['en', 'zh']);
+//   第588次 PACK_DST 门控撤销后不再按释义语言跳过：HF 两源全量覆盖在前，
+//   站点殿后，其余语言对在站点 404 即落下一源（无包语言对不误伤）。
 
-// 第570次：HF 数据集 vocabradar/WordTranslation（先 HF 后站点源链的主源）
+// 第570次：HF 数据集 vocabradar/WordTranslation（第589次定序直连→镜像→站点）
 //   文件 data/<src>_<dst>.jsonl.gz（files.json 清单 162 包，语言码 2-3 位小写字母）
 const WT_BASE = 'datasets/vocabradar/WordTranslation/resolve/main/';
 const WT_FILE_RE = /^data\/([a-z]{2,3})_([a-z]{2,3})\.jsonl\.gz$/;
 const HF_MIRROR_BASE = 'https://hf-mirror.com/' + WT_BASE;
 const HF_DIRECT_BASE = 'https://huggingface.co/' + WT_BASE;
-// 源链（wf.js WF_FILE_SOURCES 同构）：①镜像 ②站点 ③HF 直连
+// 源链（第589次用户定序）：①HF 直连 ②镜像 ③站点
 const TRANS_FILE_SOURCES = [
+  { key: 'hf', base: HF_DIRECT_BASE },
   { key: 'mirror', base: HF_MIRROR_BASE },
   { key: 'site', site: true },
-  { key: 'hf', base: HF_DIRECT_BASE },
 ];
 // files.json 双域（清单逐源缓存时在镜像/直连间回退；数据文件本身走源链 base）
 const HF_HOSTS = ['https://hf-mirror.com/', 'https://huggingface.co/'];
@@ -224,29 +231,34 @@ async function decodeHfPack(gzBuf, file) {
   return { entries: norm.entries, bad: bad + norm.bad, keys: norm.keys };
 }
 
-// files.json 清单缓存（每数据集 base 一份；失败不缓存允许重试——wf.getWfFilesJson 同语义）
-const _hfFilesCache = new Map(); // base -> Promise<manifest|null>
+// files.json 清单缓存（每数据集一份；失败不缓存允许重试——wf.getWfFilesJson 同语义）
+const _hfFilesCache = new Map(); // pathBase -> Promise<manifest|null>
 
 function getHfFilesJson(base) {
-  if (!_hfFilesCache.has(base)) {
+  // base 兼容两种形态：全 URL（源链 HF_MIRROR_BASE/HF_DIRECT_BASE）或纯路径（WT_BASE）。
+  //   清单按纯路径归一后逐 host 回退拼接——此前直接 host+base 会拼出
+  //   "https://huggingface.co/https://huggingface.co/..." 双前缀 404（实测事故）。
+  //   同一数据集两域 files.json 内容一致，按纯路径共享缓存。
+  const pathBase = String(base).replace(/^https?:\/\/[^/]+\//, '');
+  if (!_hfFilesCache.has(pathBase)) {
     const p = (async () => {
       for (const host of HF_HOSTS) {
         try {
-          const buf = await fetchBuf(host + base + 'files.json', MANIFEST_TIMEOUT_MS, 'HF files.json');
+          const buf = await fetchBuf(host + pathBase + 'files.json', MANIFEST_TIMEOUT_MS, 'HF files.json');
           const j = JSON.parse(new TextDecoder().decode(new Uint8Array(buf)));
           if (j && Array.isArray(j.files) && j.files.length) return j;
         } catch (e) {
-          console.warn('[VocabRadar][word-db] HF files.json 拉取失败 ' + host + base + 'files.json: ' + ((e && e.message) || e));
+          console.warn('[VocabRadar][word-db] HF files.json 拉取失败 ' + host + pathBase + 'files.json: ' + ((e && e.message) || e));
         }
       }
       return null;
     })().then((j) => {
-      if (!j) _hfFilesCache.delete(base); // 失败不缓存，允许下次重试
+      if (!j) _hfFilesCache.delete(pathBase); // 失败不缓存，允许下次重试
       return j;
     });
-    _hfFilesCache.set(base, p);
+    _hfFilesCache.set(pathBase, p);
   }
-  return _hfFilesCache.get(base);
+  return _hfFilesCache.get(pathBase);
 }
 
 /** SW 恒 secure context 可用 crypto.subtle；CS 误直调（非安全上下文）时如实报错 */
@@ -321,7 +333,8 @@ async function fetchPackFromChain(src, dst, pair, rawKey) {
   throw new Error('transPack 全源失败: ' + errs.join(' | '));
 }
 
-// 30 天过期对账（回同源：第561~569 次无 src 旧记录一律按站点源对账）。
+// 30 天过期对账（回同源：第561~569 次无 src 旧记录按站点源对账——第589次站点
+//   支路恢复，原路对账可行）。
 //   @returns {Promise<{unchanged:boolean}>} 对账网络失败向上抛（调用方保守保留旧包）。
 async function reconcilePack(rec, src, dst, pair) {
   if ((rec.src === 'mirror' || rec.src === 'hf') && WT_FILE_RE.test(rec.file || '')) {
@@ -370,7 +383,6 @@ export async function ensureTransPack(learn, meaning) {
   //   （src/data/en/translations_zh.jsonl 随包，projection.js 装载），在线包不再
   //   下载/覆盖该语言对；其余语言对（含 zh→en）照旧走源链。
   if (src === 'en' && dst === 'zh') return { ok: true, skipped: 'builtin-en-zh' };
-  if (!PACK_DST.has(dst)) return { ok: true, skipped: 'no-pack-for-meaning:' + dst };
   if (!isSW) return { ok: false, error: 'transPack: SW only' };
   const pair = src + '_' + dst;
   if (_done.has(pair)) {
@@ -441,7 +453,7 @@ export async function ensureTransPack(learn, meaning) {
     if (decoded.entries.length === 0) throw new Error('transPack 解码为空（' + (rec.file || rawKey) + '，键 ' + decoded.keys + '，坏行 ' + decoded.bad + '）');
     const written = await fillTrans(src, decoded.entries, dst);
     _done.add(pair);
-    console.log('[VocabRadar][word-db] transPack ' + pair + ' 回填完成: ' + written + ' 词（源 ' + (rec.src || 'site') + ' ' + (rec.file || '') + '，键 ' + decoded.keys + '，坏行 ' + decoded.bad + '，d_trans tlang=' + dst + '），翻译缓存即席命中，在线只补缺词');
+    console.log('[VocabRadar][word-db] transPack ' + pair + ' 回填完成: ' + written + ' 词（源 ' + (rec.src || 'hf') + ' ' + (rec.file || '') + '，键 ' + decoded.keys + '，坏行 ' + decoded.bad + '，d_trans tlang=' + dst + '），翻译缓存即席命中，在线只补缺词');
     return { ok: true, filled: true, words: written };
   })();
   _inflight.set(pair, p);

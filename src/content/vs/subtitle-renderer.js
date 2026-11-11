@@ -1671,8 +1671,8 @@ export async function onExportFile() {
  *   此前走 buildPanelBody，会随当前标签页变化——切到生词表就预填整张词汇表、
  *   切到练习页则 toast 拦截后预填空。对话要讨论的是原文，与看哪个标签页无关，
  *   故改为直接调 buildSubtitleBody（复制/导出仍走 buildPanelBody，行为不变）。
- * 传 kind='video-sidebar' —— 用 chatVideoSubtitlePrompt（强调说话人混合，
- *   不得把多人归一），字幕全文由面板顶部「The context is」上下文区承载。
+ * 传 kind='video-sidebar' —— 用 chatVideoSubtitlePrompt（仅提醒可能多人混说，
+ *   2026-11-02 起不再要求区分说话人），字幕全文由面板顶部「The context is」上下文区承载。
  * 用户："聊天窗口选取正文错误，带了注释"：buildSubtitleBody(false)
  *   只取字幕正文——对话讨论的是原文，注释不是正文，且注释已随逐词渲染在页面上。
  */

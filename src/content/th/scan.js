@@ -34,6 +34,8 @@ import { isBalancedParens, pickCleanShortTrans } from '../../lib/dict-clean.js';
 import { beginBatch, countChars, countTokens, countUnique, incField, incScalar, getBatches, logBatch } from '../../lib/dict-stats.js';
 import { emitBlock, resetScan } from '../page-scan-bus.js';
 import { lookupWord, getRankMax, setRankMax, setMyWords, myWordsHit, isSameForm } from '../../lib/annotator.js';
+// 第581次：释义语言词表命中判定（扫描生词剔除，用户裁定"剔除释义语言表"）
+import { isMeaningLangWord } from '../../lib/dictionary.js';
 // 用户拍板"拆分懒加载"：tooltip.js / panel.js 及其重依赖（chat.js、main-text.js、phonetics.js、
 //   diverse-lemmas/languages 词形表等）只服务 hover 悬浮 / 右键面板 / OCR 面板等
 //   **交互**场景——启动路径（startHint→扫描）不再静态加载它们：本模块只绑惰性
@@ -919,6 +921,14 @@ export async function queryWord(lower, original, stats) {
     // IDB 命中路径需手动做阈值范围过滤（lookupWord 内部已做，此处补上）
     // My Words：生词（词形或原形）绕过词频范围强制标注
     const _fresh = myWordsHit(lower, lemma).fresh;
+    // 第581次（用户裁定"扫描生词的时候，剔除释义语言表"）：释义语言词表命中 →
+    //   学习语言文本里的词若释义语言里也有，用户本就认识，不算生词不高亮。
+    //   My Words 生词标记优先放行；词表未就绪时放行（懒装载中）。
+    //   降级路径由 lookupWord 内部同判。跳过账复用 highFreq 通道。
+    if (!_fresh && isMeaningLangWord(lower)) {
+      if (stats) incScalar(stats, 'highFreq');
+      return null;
+    }
     if (rank !== null && typeof rank === 'number' && isFinite(rank)
         && !_fresh && (rank <= thState.rankThreshold || rank > getRankMax())) {
       if (stats) incScalar(stats, 'highFreq');

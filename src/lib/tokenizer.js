@@ -33,9 +33,14 @@ const SELECT_PATTERN = new RegExp(
   "^(?!(?:[^'\\u2019]*['\\u2019]){2})[A-Za-z]+(?:[-'\\u2019]+[A-Za-z]+)*$"
 );
 
-// 非 CJK 语言选词：Unicode 字母（重音字母/西里尔/天城文等），撇号/连字符规则同英文
+// 非 CJK 语言选词：Unicode 字母 + 组合符号（\p{M}），撇号/连字符规则同英文。
+// 首字符须为 \p{L}（附标文字词不会以组合符起头），其后允许 \p{M}：
+// 泰语元音/声调（ที่ 的 ี ่）、印地语 matras（है 的 ै）、越南语旧式组合注音等
+// 均属 \p{M}——只认 \p{L} 会把这类语言的词整批滤光（2026-11-11 实测泰语词频表
+// 71.7% 的词被旧口径拒绝，是"泰语极少注释"的根因；数据集清洗侧按 L*/M* 收词，
+// 扩展选词口径必须与之一致，注释见 doc 常量 SELECT_CJK_PATTERN 同构设计）。
 const SELECT_UNICODE_PATTERN = new RegExp(
-  "^(?!(?:[^'\\u2019]*['\\u2019]){2})\\p{L}+(?:[-'\\u2019]+\\p{L}+)*$",
+  "^(?!(?:[^'\\u2019]*['\\u2019]){2})\\p{L}[\\p{L}\\p{M}]*(?:[-'\\u2019]+\\p{L}[\\p{L}\\p{M}]*)*$",
   'u'
 );
 
@@ -184,7 +189,8 @@ export function extractWordMatches(text, lang = 'en') {
 // JS 的 \b 词界只认 [A-Za-z0-9_]：重音词（café/être）与 CJK 词永远失配——高亮
 //   不亮/边界被吃的根因之一。此处统一口径：
 //   非 CJK 词 → Unicode 词界 lookaround（\p{L}\p{M}\p{N}_，u 标志）；
-//   CJK 词   → 无词界概念，直接子串定位（词面本就来自同段文本的 Segmenter）。
+//   CJK 词与无空格文字词（泰/老/高棉/缅，2026-11-12）→ 无词界概念，直接子串定位
+//     （词面本就来自同段文本的 Segmenter；无空格文字行内词邻是本文字母，词界恒拒）。
 // 正则回退路径（无 Intl.Segmenter）产出的 CJK 单字词同样适用。
 
 const CJK_WORD_CHAR = new RegExp('[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}]', 'u');
@@ -192,6 +198,20 @@ const CJK_WORD_CHAR = new RegExp('[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script
 /** 词内含 CJK 字符（含日语假名/韩文）即走子串定位 */
 export function isCjkWord(word) {
   return CJK_WORD_CHAR.test(String(word || ''));
+}
+
+// 无空格分词文字（词间不靠空格分隔）：泰/老/高棉/缅甸四族——行内词左右邻仍是本
+//   文字母（\p{L}），Unicode 词界 lookaround 在连续行内恒拒（2026-11-12 实测项目原
+//   函数对整行泰语 12 词全部返回 []，是"泰语注释没有显现"的根因：第581次分词修复
+//   后词典链路已通——45/45 命中词频表，渲染定位却卡死）。与 CJK 同构处理：词面
+//   本就来自同段文本的 Segmenter，子串必是真词面，直接子串定位。
+const NO_SPACE_WORD_CHAR = new RegExp(
+  '[\\p{Script=Thai}\\p{Script=Lao}\\p{Script=Khmer}\\p{Script=Myanmar}]', 'u'
+);
+
+/** 词内含无空格分词文字（泰/老/高棉/缅甸）——findWordPositions 子串定位分支用 */
+function isSpacelessWord(word) {
+  return NO_SPACE_WORD_CHAR.test(String(word || ''));
 }
 
 /** 正则元字符转义（本文件局部，避免渲染端各自手写漂移） */
@@ -211,8 +231,9 @@ export function findWordPositions(text, word, global = false) {
   const w = String(word || '');
   if (!src || !w) return [];
   const positions = [];
-  if (isCjkWord(w)) {
-    // 大小写不敏感对 CJK 无意义；直接子串查找（词面来自同文本分词，子串必在）
+  if (isCjkWord(w) || isSpacelessWord(w)) {
+    // 大小写不敏感对 CJK/无空格文字无意义；直接子串查找（词面来自同文本分词，子串必在；
+    //   泰/老/高棉/缅行内词左右邻是本文字母，词界 lookaround 恒拒，见 NO_SPACE_WORD_CHAR 注）
     let idx = src.indexOf(w);
     while (idx >= 0) {
       positions.push({ start: idx, end: idx + w.length });
