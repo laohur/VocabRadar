@@ -17,7 +17,7 @@ let _lastEmitAt = 0;
 //   与节点数成正比；截断为最近 MAX_BLOCKS 块（侧栏已按句子去重，旧块不影响结果）。
 const MAX_BLOCKS = 3000;
 
-/** text-hint 扫描产出：{ text, words:[{word,lower,rank,tags,translations,lemma,isFirst,pending}] } */
+/** text-hint 扫描产出：{ text, words:[{word,lower,rank,tags,translations,isFirst,pending}] } */
 export function emitBlock(block) {
   if (!block || !block.text) return;
   blocks.push(block);

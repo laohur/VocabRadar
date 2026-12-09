@@ -70,7 +70,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -108,7 +107,7 @@ const BUNDLE_ENTRIES = [
 const EXCLUDE_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'wordbank.json']);
 
 // 注释剥离排除目录（2026-09-04 由 TERSER_EXCLUDE_DIRS 更名，语义不变）
-// - vendor：第三方库（msgpack-lite/defuddle/phonemize 等）保持原样不剥离
+// - vendor：第三方库（msgpack-lite/defuddle 等）保持原样不剥离
 //   （AMO 政策对第三方开源库豁免，且部分为压缩单行文件，重写有风险）
 // - data：数据目录（wordlists.jsonl 是 JSONL 数据、icons/ 是 PNG，均非 JS）
 const STRIP_EXCLUDE_DIRS = new Set(['vendor', 'data']);
@@ -158,37 +157,6 @@ function copyRuntime(distDir) {
       fs.copyFileSync(src, dst);
     }
     console.log(`[复制] ${item}`);
-  }
-}
-
-function buildPhonemizeLangpacks() {
-  // 第二百三十二次：多语言注音按语言拆包构建（方案 B，替代 gzip 单包方案）
-  //
-  // 背景：单文件 phonemize-bundle.mjs 实测 5,390,748 字节，超 Firefox AMO
-  // addons-linter 对 JS 文件 5MB 的解析上限（Error 级阻断 AMO 上传/签名）。
-  // gzip 方案（第二百零四次）被用户否定，定案按语言拆包。
-  //
-  // 方案：调用 node scripts/build-phonemize.mjs（esbuild 多入口），把 npm
-  // phonemize@2.0.0 打成 9 个语言包 + 共享核心 core.mjs，全部 <5MB 合规；
-  // 运行时 phonetics.js 按语言懒加载对应包。产物落 src/lib/vendor/phonemize/，
-  // 随后由 copyRuntime 随 "src" 一并复制进 dist；manifest 的
-  // web_accessible_resources 已有 "src/lib/vendor/*" 通配，无需增补。
-  //
-  // 失败策略：esbuild 缺失（scripts/node_modules 未 npm install）或构建超限
-  // 直接 throw 终止打包——不静默回退，否则旧 bundle/缺失语言包进 dist 问题
-  // 更隐蔽（不讳疾忌医）。
-  const script = path.join(ROOT, 'scripts', 'build-phonemize.mjs');
-  if (!fs.existsSync(script)) {
-    throw new Error(`缺少语言包构建脚本: ${script}`);
-  }
-  console.log('[phonemize] 构建多语言注音语言包（node scripts/build-phonemize.mjs）...');
-  const result = spawnSync(process.execPath, [script], { cwd: ROOT, stdio: 'inherit' });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(
-      `语言包构建失败（exit ${result.status}）。常见原因：scripts/node_modules ` +
-      `未安装（npm install --prefix scripts）或产物超 5MB。不打静默回退包。`
-    );
   }
 }
 
@@ -740,8 +708,8 @@ async function main() {
     );
   }
 
-  // 第二百三十二次：语言包构建放 main 统一执行（各构建共用一次产物，不重复跑 esbuild）
-  buildPhonemizeLangpacks();
+  // 第二百三十二次的 phonemize 语言包构建已随第613次（改用 VocabPhoneticMap
+  // 数据集查表）删除；构建不再产生 vendor/phonemize 产物。
 
   if (mode === 'auto') {
     // 自动：固定产出 Chrome + Firefox 两个上传包，--browser 不参与

@@ -84,7 +84,7 @@ function renderLoadTab() {
     ['hint:firstHighlight', '★首个高亮出现（用户看见提示）'],
     ['hint:firstAnn', '★首条侧注释出现'],
     ['hint:ranksReady', '词频先行就绪（分阶段 Stage 1，只认 rank）'],
-    ['hint:ranksRescan', '词频先行重扫（高亮先出，tags/lemma 随后补）'],
+    ['hint:ranksRescan', '词频先行重扫（高亮先出，tags 随后补）'],
     ['hint:dictReady', '词典就绪'],
     ['hint:dictRescan', '词典就绪后重扫'],
     ['hint:scanDone', '本轮扫描全部批次完成']
@@ -192,7 +192,6 @@ function renderLoadTab() {
         const parts = ['连接' + (o.open || 0)];
         if (o.ranks != null) parts.push('rank' + o.ranks);
         if (o.tags != null) parts.push('tags' + o.tags);
-        if (o.lemmas != null) parts.push('lemma' + o.lemmas);
         parts.push('meta' + (o.meta || 0));
         const rows = o.rankRows || o.rows || 0;
         s += '（' + parts.join('/') + 'ms' + (rows ? '，' + rows + '行' : '') + '）';

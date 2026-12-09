@@ -1,8 +1,10 @@
 """媒体下载：内嵌 yt-dlp resolve/download + /media 文件服务。
 
 yt-dlp Python API（plan-backend §2.7，ytdl-server 已废弃）：resolve 同步取
-直链信息；download 起后台线程落 backend/media/，文件名以任务 id 为前缀，
-经 /media/<id> 按前缀定位（带 Range）。
+直链信息；download 起后台线程落 backend/media/，第592次起产物文件名用
+站点-视频 key（core/vidkey.cache_key，与 ASR 缓存键同源同规则，用户裁定
+「后端下载保存文件名都用key」；同 key+扩展名重复下载覆盖），task 记录
+key，经 /media/<key> 按 stem 精确定位（带 Range）。
 
 音频 fmt（m4a/bestaudio，ASR 用途，PyAV 直接解码）只选原生流；视频
 fmt（mp4/bestvideo，MPV 本地播放方向 plan §2.7）为 bestvideo+bestaudio
@@ -43,6 +45,7 @@ import urllib.request
 import uuid
 
 import config
+from core import vidkey
 
 # 第515次：直链并行分块引擎迁 core/dl_engine.py（断点续传），re-export
 # 保持 asr_job/bili_api 既有 `from core.ytdl import parallel_download` 不变
@@ -430,6 +433,8 @@ def subtitles(url, lang=None):
         "available": {"manual": list(manual), "auto": list(auto)},
         # 第437次方案A：asr_job 官方字幕直出写缓存用（条目 video_id 字段）
         "video_id": info.get("id"),
+        # 第592次：管理页字幕 SRT 保存文件名用站点-视频 key
+        "key": vidkey.cache_key(url),
     }
 
 
@@ -509,7 +514,9 @@ def _vtt_to_cues(content):
 
 
 def download(url, fmt=None, height=None, abr=None):
-    """后台任务下载 → 返回任务 id。产物落 media/{id}.{ext}。
+    """后台任务下载 → 返回任务 id。产物落 media/{key}.{ext}（第592次起
+    文件名用站点-视频 key；同 key+扩展名重复下载覆盖，yt-dlp 原生路遇
+    已完成同文件报 has already been downloaded 跳过，语义一致）。
 
     abr（第409次）：音频 fmt 音质上限（kbps），同 height 模式透传。
     """
@@ -523,8 +530,12 @@ def download(url, fmt=None, height=None, abr=None):
     except (TypeError, ValueError):
         a = None
     task_id = uuid.uuid4().hex[:12]
+    # 第592次：产物文件名用站点-视频 key（同 ASR 缓存键命名），task 记录
+    # 供管理页 /media/<key> 播放与保存；b23.tv 短链在此展开一次
+    key = vidkey.cache_key(url)
     task = {
         "id": task_id,
+        "key": key,
         "url": url,
         "format": fmt,
         "height": h,
@@ -539,6 +550,8 @@ def download(url, fmt=None, height=None, abr=None):
     }
     with _lock:
         _tasks[task_id] = task
+    log.info("ytdl 下载任务受理 %s：key=%s fmt=%s height=%s abr=%s",
+             task_id, key, fmt, h, a)
     threading.Thread(target=_run_download, args=(task,), daemon=True).start()
     return task_id
 
@@ -550,7 +563,7 @@ def _run_download(task):
         def make_opts(_fresh=False):
             opts = _base_opts(task["format"], task.get("height"), task.get("abr"),
                               fresh_cookie=_fresh)
-            opts["outtmpl"] = os.path.join(config.MEDIA_DIR, f"{task['id']}.%(ext)s")
+            opts["outtmpl"] = os.path.join(config.MEDIA_DIR, f"{task['key']}.%(ext)s")
             opts["progress_hooks"] = [_progress_hook(task)]
             return opts
         # 第448次：先提取（download=False）拿选中格式直链走并行分块下载主路
@@ -569,8 +582,8 @@ def _run_download(task):
             filepath = rd.get("filepath")
             if filepath:
                 task["filename"] = os.path.basename(filepath)
-            else:  # 兜底：按 id 前缀反查 media/
-                found = find_media(task["id"])
+            else:  # 兜底：按 key 前缀反查 media/（stem 精确匹配，见 find_media）
+                found = find_media(task["key"])
                 task["filename"] = os.path.basename(found) if found else None
         task["state"] = "done"
         task["progress"] = 100
@@ -639,11 +652,11 @@ def _parallel_media(info, task):
             parts.append(dest)
         os.makedirs(config.MEDIA_DIR, exist_ok=True)
         if len(parts) == 1:
-            final = os.path.join(config.MEDIA_DIR, f"{task['id']}.{checked[0][2]}")
-            os.replace(parts[0], final)
+            final = os.path.join(config.MEDIA_DIR, f"{task['key']}.{checked[0][2]}")
+            os.replace(parts[0], final)  # 同名旧产物覆盖（第592次覆盖裁定）
         else:
             container = _MERGE_CONTAINER.get(task.get("format") or "", "mkv")
-            final = os.path.join(config.MEDIA_DIR, f"{task['id']}.{container}")
+            final = os.path.join(config.MEDIA_DIR, f"{task['key']}.{container}")
             if not _merge_av(parts[0], parts[1], final):
                 return False
         task["filename"] = os.path.basename(final)
@@ -688,18 +701,23 @@ def task_status(task_id=None):
 # yt-dlp 中间文件/半成品后缀：.f<format_id>.<ext>（多流下载未合流的单流，
 # 如 bb3b9957f6b2.f616.mp4=video-only）、.part（下载中）、.ytdl（断点记录）。
 # find_media 只认最终产物——否则 error 残留的 video-only 中间文件会被
-# /media/<id> 前缀命中，呈现为「下载的视频没带音频」（第433次实锤修复）
+# /media/<id> 命中，呈现为「下载的视频没带音频」（第433次实锤修复）
 _INCOMPLETE_RE = re.compile(r"\.f\d+\.|\.part$|\.ytdl$|\.temp$")
 
 
 def find_media(file_id):
-    """按 id 前缀在 media/ 定位文件路径；找不到返回 None。
+    """按文件名 stem 精确匹配在 media/ 定位文件路径；找不到返回 None。
 
-    跳过 yt-dlp 中间文件/半成品（_INCOMPLETE_RE），只返回合并完成的产物。
+    第592次起产物名为 {key}.{ext}，匹配由 id 前缀改 stem 精确——key 之间
+    互为前缀（bilibili-BV1xx / bilibili-BV1xx-p2、youtube-abc /
+    youtube-abcdef），前缀匹配会误命中他文件。旧 uuid 任务产物 stem=uuid
+    同样命中，向后兼容。跳过 yt-dlp 中间文件/半成品（_INCOMPLETE_RE），
+    只返回合并完成的产物。
     """
     try:
         for name in sorted(os.listdir(config.MEDIA_DIR)):
-            if name.startswith(file_id) and not _INCOMPLETE_RE.search(name):
+            stem, _ext = os.path.splitext(name)
+            if stem == file_id and not _INCOMPLETE_RE.search(name):
                 return os.path.join(config.MEDIA_DIR, name)
     except OSError:
         pass

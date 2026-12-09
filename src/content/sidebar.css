@@ -550,10 +550,11 @@
 }
 
 /* 注音：详细模式词头后的注音 span，用户要求"使用 phonemize 给单词注音，
- * 用在单词详细注释的时候"。仅详细模式渲染（简略模式不显示），位于词头之后、
+ * 用在单词详细注释的时候"（第613次起数据源换为 VocabPhoneticMap 数据集）。
+ * 仅详细模式渲染（简略模式不显示），位于词头之后、
  * Rank 之前。样式定位为辅助信息（弱于词头深绿背景），灰字不带背景色，
  * 与 Rank 同级，遵循"强弱相宜"设计原则。
- * 注音内容异步填充（phonetics.getPhonetic 懒加载 5MB bundle，首次 1-2 秒），
+ * 注音内容异步填充（首查某语需下载/解压映射表），
  * 未填充前 span 为空不占位，避免详细行闪烁。 */
 .beaver-ann-line .beaver-ann-phonetic {
   display: inline;
@@ -658,57 +659,6 @@
   color: var(--beaver-text);
   margin-right: 6px;
   word-break: break-word;
-}
-
-/* 词形还原原形：词汇表词头旁显示，弱化不抢眼 */
-.beaver-word-item .beaver-w-lemma {
-  display: inline;
-  color: var(--beaver-text-soft);
-  font-size: 0.85em;
-  margin-right: 6px;
-}
-
-/* 原形折叠：用户要求"从Lemma: word▶ 改为斜体+底色，点击展开，移除前后缀"。
- * 原形 chip 本身即按钮：斜体＋底色（与标签同系弱化），无"原形："前缀、
- * 无 ▶/▼ 后缀；点击展开同族，展开态（.open）换深底色区分；title 保留文字说明。 */
-.beaver-word-item .beaver-w-lemma-toggle {
-  display: inline-block;
-  font-style: italic;
-  background: var(--beaver-secondary-container);
-  color: var(--beaver-on-secondary-container);
-  border: none;
-  border-radius: 8px;
-  padding: 1px 8px;
-  margin-right: 6px;
-  cursor: pointer;
-  font-size: 0.85em;
-  line-height: 1.5;
-}
-.beaver-word-item .beaver-w-lemma-toggle:hover {
-  filter: brightness(0.96);
-}
-.beaver-word-item .beaver-w-lemma-toggle.open {
-  background: var(--beaver-primary);
-  color: var(--beaver-on-primary);
-}
-.beaver-word-item .beaver-w-lemma-group {
-  display: block;
-  width: 100%;
-  margin: 2px 0;
-  padding: 2px 10px;
-  border-radius: 8px;
-  /* 展开块底色向右扩展（与 chip 同系），同行列词不斜体；
-     当前词 <b> 加粗由浏览器默认样式承担，此处不清零。 */
-  background: var(--beaver-secondary-container);
-  color: var(--beaver-on-secondary-container);
-  font-size: 0.9em;
-  font-style: normal;
-  line-height: 1.7;
-  word-break: break-word;
-}
-/* 同族补齐占位（异步到达前）：与组同字号，不斜体 */
-.beaver-word-item .beaver-w-lemma-more {
-  color: var(--beaver-text-disabled);
 }
 
 /* 生词表标签：自带浅绿灰背景色（与词头深绿区分，颜色不混淆） */
@@ -1164,9 +1114,7 @@
 
 /* === 词单模式 === */
 /* 用户要求"点击后只剩单词，移走所有注释" */
-/* CSS 隐藏音标/释义/标签/词阶，只剩单词文本。
- * 原形相关元素（.beaver-w-lemma/.beaver-w-lemma-toggle/.beaver-w-lemma-group）
- * 与网页侧词单同口径一并隐藏。 */
+/* CSS 隐藏音标/释义/标签/词阶，只剩单词文本。 */
 #beaver-word-panel.beaver-word-only .beaver-word-item {
   padding: 2px 0;
   border-bottom: none;
@@ -1175,10 +1123,7 @@
 #beaver-word-panel.beaver-word-only .beaver-w-phonetic,
 #beaver-word-panel.beaver-word-only .beaver-w-trans,
 #beaver-word-panel.beaver-word-only .beaver-w-tags,
-#beaver-word-panel.beaver-word-only .beaver-w-rank,
-#beaver-word-panel.beaver-word-only .beaver-w-lemma,
-#beaver-word-panel.beaver-word-only .beaver-w-lemma-toggle,
-#beaver-word-panel.beaver-word-only .beaver-w-lemma-group {
+#beaver-word-panel.beaver-word-only .beaver-w-rank {
   display: none !important;
 }
 
@@ -1213,7 +1158,7 @@
  * 🌐 图标按钮（与 ⋯ 设定按钮并列），点击展开浮层，含三种语言下拉菜单：
  *   (1) 目标语言（langListTier 档位列表：小档 43 语，中/大档 WF_LANGS 运行时加载）
  *   (2) 释义语言（同上，2026-10-29 三档数据集）
- *   (3) 界面语言（UI_LANGS 10种）
+ *   (3) 界面语言（UI_LANGS，2026-11-12 起实际仅 zh/en）
  * 浮层默认隐藏（display:none），.show 类显示。
  * 浮层 position:absolute 贴在 header 下方，背景 surface-container 区分，无 border。
  */

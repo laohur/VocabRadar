@@ -114,7 +114,7 @@ const DEFAULT_LOGO = path.join(PROJECT_ROOT, '..', '文档', 'logo.png');
 // 英中翻译包源（VocabRadar 仓 data/translations/en_zh.jsonl，JSONL 每行 {"word","defs"}）
 const DEFAULT_TRANSLATION_SRC = path.join(PROJECT_ROOT, '..', 'VocabRadar', 'data', 'translations', 'en_zh.jsonl');
 
-// 词表配置（与前端 lemmatizer.js 词表标签匹配一致）
+// 词表配置（与前端词典标签匹配一致）
 // id -> 文件名
 const WORD_LISTS = {
   IELTS: 'IELTS.txt',

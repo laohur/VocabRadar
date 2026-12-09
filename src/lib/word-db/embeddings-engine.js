@@ -24,7 +24,7 @@ import {
 } from './db-ops.js';
 import { makeKey } from './key-utils.js';
 import { isSW } from './env.js';
-import { swLemmatizeWord, swLemmaFamily } from './lemmas-engine.js';
+
 
 // 展示条数（用户裁定"选出向量最近的五个词汇"）：表存 Top-10，展示滤同族后取前 5
 const EMB_TAKE = 5;
@@ -249,16 +249,8 @@ export async function swRelatedWords(lang, word) {
   const rowIdx = rank - 1;
   if (rowIdx >= table.N) return { ok: true, words: [], reason: 'row-out-of-range' };
   const rankArr = await getRankIndex(key);
-  // ④ 同族词形过滤（表按管线规则只去自身；展示端先还原原形再反查同族，与同族
-  //   词汇区互不重复；反查失败降级为只剔自身）
+  // ④ 去自身（第591次：词形还原移除后不再做同族过滤）
   const fam = new Set([lower]);
-  try {
-    const lm = await swLemmatizeWord(lower, key);
-    const lemma = (lm && lm.lemma) || lower;
-    fam.add(String(lemma).toLowerCase());
-    const f = await swLemmaFamily(lemma, key, 100);
-    for (const w of ((f && f.words) || [])) fam.add(String(w).toLowerCase());
-  } catch (_) { /* 词形引擎不可用不阻塞查表 */ }
   // ⑤ 读 Top-K 邻居（邻居 rank-1 → 反查词）滤同族取前 5
   const off = 8 + rowIdx * table.K * 2;
   const out = [];

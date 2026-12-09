@@ -274,7 +274,7 @@ export async function startWebSidebar(settings) {
   //   （引导页 OCR 在侧栏启动前后的识别行都能实时进入"句"标签）
   ensureScanBusSubscribed();
 
-  // 第二百次：词典自足预热（fire-and-forget）——text-hint 死亡时侧栏兜底扫描也拿得到 rank/lemma
+  // 第二百次：词典自足预热（fire-and-forget）——text-hint 死亡时侧栏兜底扫描也拿得到 rank/tags
   try { ensureReady().catch(() => { /* 装载失败静默，查询侧有降级 */ }); } catch (_) { /* ignore */ }
 
   // 反思（2026-08-17 第七十二次补充）：删除词典预热——词典仅由 text-hint startHint

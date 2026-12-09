@@ -1,7 +1,7 @@
 // ============================================================
 // 文件职责：词典分表主键构造/还原工具（src/lib/word-db/key-utils.js）
 // makeKey(lang, word) 生成 `${lang}|${word_lower}`（五张属性分表 d_rank/d_tags/
-//   d_lemma/d_trans/d_phon 与旧 words 表共用的主键），splitKey(key) 反向还原。
+//   d_rank/d_tags/d_trans/d_phon 与旧 words 表共用的主键），splitKey(key) 反向还原。
 // makeKey/splitKey 只在此定义一次并导出：db-ops.js 与 sw-channel.js 全部经
 //   import 引用同一实例（历史上曾因多处定义/漏定义导致词典无法持久化）。
 // ============================================================

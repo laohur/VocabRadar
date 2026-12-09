@@ -90,7 +90,8 @@ def subtitles():
 
 @bp.get("/media/<file_id>")
 def media(file_id):
-    # file_id 只用作前缀匹配，不进入路径拼接，无目录穿越面
+    # file_id 只作文件名 stem 精确匹配比较（第592次起为站点-视频 key），
+    # 不进入路径拼接，无目录穿越面
     path = ytdl_core.find_media(file_id)
     if not path or not os.path.isfile(path):
         return jsonify({"ok": False, "error": "not_found"}), 404

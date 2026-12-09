@@ -3,11 +3,10 @@
 // 职责：content script / guide 页受各自 CSP 限制不能直连的请求，统一由 SW 代理
 //   （SW 有 host_permissions <all_urls>，无页面 CSP）：
 //   - 字幕代理 FETCH_SUBTITLE、backend 任务 ASR_JOB_SUBMIT/POLL、字幕兜底 YTDL_SUBTITLES
-//   - 词典数据 FETCH_URL、正文 FETCH_TEXT（Parser 链接）、kuromoji 词典 KURO_FETCH
+//   - 词典数据 FETCH_URL、正文 FETCH_TEXT（Parser 链接）
 // backend 地址固定 BACKEND_BASE_DEFAULT（7777），扩展端不再范围尝试端口。
 // =============================================================================
 import { _ts, log } from './log.js';
-import { abToB64 } from './util.js';
 
 /**
  * 代理下载字幕（绕过 content script 的 CORS 限制）
@@ -133,7 +132,7 @@ export async function handleYtdlSubtitles(url, lang) {
 
 /**
  * 代理 fetch JSON 请求（绕过 content script 的 CSP/CORS 限制）
- * diverse-lemmas 词典数据需从 CDN 下载，
+ * 远程数据需从 CDN 下载，
  *   content script 受页面 CSP 限制可能失败，SW 有 host_permissions 可直接 fetch。
  * @param {string} url JSON 数据 URL
  * @returns {Promise<{ok: boolean, data?: any, error?: string}>}
@@ -191,79 +190,3 @@ export async function handleFetchText(url) {
   }
 }
 
-// === kuromoji 日语注音词典 CDN 中转 ===
-// 背景：词典 12 个 .dat.gz（约 17MB）不随包，phonemize-ja.mjs 里 kuroshiro＋kuromoji
-//   运行时加载。content script 的 XHR 受宿主页面 CSP connect-src 约束（B站/YouTube
-//   等不放行 CDN 域），故 BrowserDictionaryLoader（构建时 patch，见
-//   scripts/build-phonemize.mjs）发 KURO_FETCH 消息，由 SW 代理 fetch。
-// 安全：URL 白名单——域名限下方 4 源、路径限 kuromoji@0.1.2/dict/、文件名限 12 个
-//   固定值；即使宿主页面伪造消息，也只能拉到这 12 个公开词典文件（防借道 SSRF）。
-// 回退链：jsdelivr 三镜像（cdn→fastly→gcore，/npm/ 前缀）→ unpkg（无 /npm/ 前缀），
-//   与 tessdata 回退链同构（offscreen.js TESSDATA_SOURCES）。
-// 回传：base64 字符串（chrome.runtime 消息默认 JSON 序列化，ArrayBuffer 直传实测变
-//   {}——structured clone 仅 Chrome 148+ manifest 可选项；页面端
-//   build-phonemize.mjs 注入的 loader 内联 atob 解码）；内容仍是 gzip 原始
-//   字节，gunzip 由 kuromoji 自己做。命中本地 Cache API 时直接回缓存不发网络。
-const KURO_DICT_BASE = 'kuromoji@0.1.2/dict/';
-const KURO_DICT_FILES = new Set([
-  'base.dat.gz', 'check.dat.gz', 'tid.dat.gz', 'tid_pos.dat.gz', 'tid_map.dat.gz', 'cc.dat.gz',
-  'unk.dat.gz', 'unk_pos.dat.gz', 'unk_map.dat.gz', 'unk_char.dat.gz', 'unk_compat.dat.gz', 'unk_invoke.dat.gz',
-]);
-const KURO_SOURCES = [
-  { host: 'cdn.jsdelivr.net', prefix: '/npm/' },
-  { host: 'fastly.jsdelivr.net', prefix: '/npm/' },
-  { host: 'gcore.jsdelivr.net', prefix: '/npm/' },
-  { host: 'unpkg.com', prefix: '/' },
-];
-
-export async function handleKuroFetch(url) {
-  try {
-    const u = new URL(url);
-    const idx = u.pathname.indexOf(KURO_DICT_BASE);
-    const file = idx >= 0 ? u.pathname.slice(idx + KURO_DICT_BASE.length) : '';
-    if (!KURO_DICT_FILES.has(file)) {
-      return { ok: false, error: 'kuroFetch: non-whitelisted dictionary file: ' + (file || u.pathname) };
-    }
-    const dictPath = u.pathname.slice(idx); // kuromoji@0.1.2/dict/<file>
-    // 本地持久缓存优先（用户批复"文件存入本地缓存，供调用"；业界同型：
-    //   transformers.js 默认 Cache API 'transformers-cache'，tesseract.js 用 IndexedDB，
-    //   kuromoji.js 官方 loader 无任何缓存）：caches.open('kuro-dict-v1')，key=完整
-    //   tryUrl（含 kuromoji@0.1.2 版本锁，内容永不变）→ 无需失效逻辑；缓存层任何
-    //   异常（无 Cache API/配额满）均退化纯网络，不阻塞多源回退链。
-    let cache = null;
-    try { cache = await caches.open('kuro-dict-v1'); } catch (_) { /* Cache API 不可用，退化纯网络 */ }
-    const srcErrs = []; // 逐源失败原因收集（用户裁定：失败要说清哪个链接连不上）
-    for (const src of KURO_SOURCES) {
-      const tryUrl = 'https://' + src.host + src.prefix + dictPath;
-      try {
-        const hit = cache ? await cache.match(tryUrl) : null;
-        if (hit) {
-          const cbuf = await hit.arrayBuffer();
-          log('[VocabRadar][sw][' + _ts() + '] kuroFetch ' + file + ' ← 本地缓存 ' + (cbuf.byteLength / 1024).toFixed(1) + 'KB');
-          return { ok: true, b64: abToB64(cbuf) };
-        }
-        const res = await fetch(tryUrl, { credentials: 'omit' });
-        if (!res.ok) {
-          log('[VocabRadar][sw][' + _ts() + '] kuroFetch HTTP ' + res.status + ': ' + tryUrl);
-          srcErrs.push(tryUrl + ' -> HTTP ' + res.status);
-          continue;
-        }
-        // 回填本地缓存（clone 后 put；失败静默——缓存是加速项不是依赖项）
-        if (cache) {
-          try { await cache.put(tryUrl, res.clone()); } catch (_) { /* 配额满等，忽略 */ }
-        }
-        const buf = await res.arrayBuffer();
-        if (!buf || buf.byteLength === 0) {
-          log('[VocabRadar][sw][' + _ts() + '] kuroFetch 空响应: ' + tryUrl);
-          srcErrs.push(tryUrl + ' -> 空响应');
-          continue;
-        }
-        log('[VocabRadar][sw][' + _ts() + '] kuroFetch ' + file + ' ← ' + src.host + ' ' + (buf.byteLength / 1024).toFixed(1) + 'KB');
-        return { ok: true, b64: abToB64(buf) };
-      } catch (e) { srcErrs.push(tryUrl + ' -> ' + String((e && e.message) || e)); }
-    }
-    return { ok: false, error: 'kuroFetch all sources failed: ' + srcErrs.join(' | ') };
-  } catch (e) {
-    return { ok: false, error: String(e.message || e) };
-  }
-}

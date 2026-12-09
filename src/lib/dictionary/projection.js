@@ -45,7 +45,7 @@ export async function _loadDict(lang) {
   //   修法：把三步全部提到同步段（async 函数体首个 await 之前同步执行）——
   //   ① 已加载快速返回；② 在途复用；③ 先注册 Stage 1 ranksPromise（_lang 立即标记），
   //   首调者即刻持有分阶段承诺，Stage 1 建完 rank-only Map 即 settle 重扫出高亮，
-  //   tags/lemma 由 Stage 2 原位合并随后补齐（2026-09-04 设计意图恢复）。
+  //   tags 由 Stage 2 原位合并随后补齐（2026-09-04 设计意图恢复）。
   // 已加载相同语言：直接返回（不打日志--用户反馈"每次都要加载 wordfreq/wordlists"，
   //   实际是单例缓存命中，只是多处调用触发了日志）。
   if (dictState.loadedLang === meaningLang && dictState.dictMap) {
@@ -161,7 +161,7 @@ export async function _loadDict(lang) {
     // ---- FAST PATH：ranks 先行（分阶段 Stage 1，2026-09-04）----
     // 判据与慢路径同源（built/version/expected），只是数据源换成 ranksProj 的 meta。
     // 命中即建 rank-only dictMap 并 resolve ranksPromise——扫描侧先重扫，高亮只认 rank；
-    // 随后 Stage 2 取整投影原位合并 tags/lemma（Map 引用稳定），再 resolve 完整 loadPromise。
+    // 随后 Stage 2 取整投影原位合并 tags（Map 引用稳定），再 resolve 完整 loadPromise。
     // 第二百四十六次修复（用户实测"非常慢+0命中+词表0"）：ranksCount=0 的 built=true 坏投影
     //   （240 修复前 NaN 时期写入：expected=NaN→0、ranks 表空）不得走快道——旧版会建
     //   空 rank-only Map 并 settle（词频先行假就绪）→ lookup(the)=null → 0 命中死锁。
@@ -184,7 +184,7 @@ export async function _loadDict(lang) {
         for (const word in _pr) {
           const _r = _pr[word];
           if (typeof _r === 'number' && _r > dictState.maxRank) dictState.maxRank = _r;
-          dictState.dictMap.set(word, { rank: _r, tags: [], lemma: null, translation: undefined, translationLang: undefined, phonetic: undefined });
+          dictState.dictMap.set(word, { rank: _r, tags: [], translation: undefined, translationLang: undefined, phonetic: undefined });
         }
         dictState.ranksReadyLang = meaningLang;
         try { if (dictState._settleRanks) dictState._settleRanks(dictState.dictMap); } catch (_) {}
@@ -200,17 +200,17 @@ export async function _loadDict(lang) {
       for (const word in _pr) {
         const _r = _pr[word];
         if (typeof _r === 'number' && _r > dictState.maxRank) dictState.maxRank = _r;
-        dictState.dictMap.set(word, { rank: _r, tags: [], lemma: null, translation: undefined, translationLang: undefined, phonetic: undefined });
+        dictState.dictMap.set(word, { rank: _r, tags: [], translation: undefined, translationLang: undefined, phonetic: undefined });
       }
       dictState.ranksReadyLang = meaningLang;
       _seg.map = Math.round(performance.now() - _t0);
-      console.log(`[VocabRadar][dictionary][${_ts()}] 词频先行就绪(Ranks Stage 1): ${dictState.dictMap.size} 词 (${((Date.now() - startTime) / 1000).toFixed(2)}s)，tags/lemma 随后合并`);
+      console.log(`[VocabRadar][dictionary][${_ts()}] 词频先行就绪(Ranks Stage 1): ${dictState.dictMap.size} 词 (${((Date.now() - startTime) / 1000).toFixed(2)}s)，tags 随后合并`);
       try { if (dictState._settleRanks) dictState._settleRanks(dictState.dictMap); } catch (_) {}
       // ---- 用户裁定（2026-10-06"各个字段独立，有词频即可提示……可以当作多个不同词典"）----
       //   就绪闸从"全字段合并完"提前到"词频级"：loadedLang 在此置位、loadPromise 在此
       //   resolve（下方 return 即落定）。ensureReady 消费方里只有 my-words 词表选择器真
       //   需要 tags（已改挂 ensureTagsReady），其余全部只做 rank 阈值过滤，不再陪等。
-      //   Stage 2（整投影读取 + tags/lemma 原位合并 + en 词表自愈补装 + 内置翻译补装）
+      //   Stage 2（整投影读取 + tags 原位合并 + en 词表自愈补装 + 内置翻译补装）
       //   整体转后台 fire-and-forget；完成后照旧广播 vr-dict-rebuilt（text-hint.js:318 /
       //   video-sidebar.js:676 / subtitle-overlay.js:91 补扫补渲染、guide 就绪行分项重取）
       //   ——释义加载后填充、词形/词表标签到一门亮一门。rank-only Map 引用稳定，后台
@@ -218,8 +218,8 @@ export async function _loadDict(lang) {
       //   finally（tags 落定 + 到账广播），绝不影响已完成的词频级就绪。
       dictState.loadedLang = meaningLang;
       _seg.total = Math.round(Date.now() - startTime);
-      console.log(`[VocabRadar][dictionary][${_ts()}] 词典就绪(词频级): ${dictState.dictMap.size} 词 (ranks ${_seg.ranks}ms / 合计 ${_seg.total}ms)，tags/lemma/释义转后台分字段合并`);
-      // ---- Stage 2：整投影合并 tags/lemma（原位合并，Map 引用稳定）——后台段 ----
+      console.log(`[VocabRadar][dictionary][${_ts()}] 词典就绪(词频级): ${dictState.dictMap.size} 词 (ranks ${_seg.ranks}ms / 合计 ${_seg.total}ms)，tags/释义转后台分字段合并`);
+      // ---- Stage 2：整投影合并 tags（原位合并，Map 引用稳定）——后台段 ----
       void (async () => {
       try {
       _t0 = performance.now();
@@ -235,11 +235,11 @@ export async function _loadDict(lang) {
           }
           const _o = _fd.idbDetail || {};
           console.log(`[VocabRadar][dictionary][${_ts()}] 整投影 SW 账: 源=${_fd.src} 总${(_fd.ms && _fd.ms.total) || '?'}ms ｜ meta对账 ${(_fd.ms && _fd.ms.meta) || 0}ms ｜ IDB ${(_fd.ms && _fd.ms.idb) || 0}ms`
-            + (_fd.idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0}+${_o.lemmaRows || 0} 行）` : ''));
+            + (_fd.idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0} 行）` : ''));
         }
       } catch (e) { /* ignore */ }
       // 语言切换闸：本轮后台合并只为本次装载语言服务——用户切走后 loadedLang /
-      //   ranksReadyLang 均已翻新，本轮整投影结果全部作废（旧语言 tags/lemma 不得并入
+      //   ranksReadyLang 均已翻新，本轮整投影结果全部作废（旧语言 tags 不得并入
       //   新语言 dictMap；此竞态旧版同步段窗口极小，后台化拉长窗口，显式闸上）。
       if (dictState.loadedLang !== meaningLang || dictState.ranksReadyLang !== meaningLang) {
         console.log(`[VocabRadar][dictionary][${_ts()}] Stage 2 后台合并作废（语言已切至 ${dictState.loadedLang}）`);
@@ -267,32 +267,26 @@ export async function _loadDict(lang) {
             _kickRebuildBackground(meaningLang, `非 en 投影脏 tags（${meaningLang}）`);
           }
         }
-        const _pl = _full.lemmas || {};
         // 第三百四十一次：合并值数组校验——`|| []` 只防 null/undefined，防不了非数组
         //   垃圾值（tags 字段系统契约恒为数组，统计侧 getDictFieldStats 即按 Array.isArray 计）。
         for (const word in _pt) {
           const _tv = Array.isArray(_pt[word]) && _pt[word].length > 0 ? _pt[word] : [];
           const e = dictState.dictMap.get(word);
           if (e) e.tags = _tv;
-          else dictState.dictMap.set(word, { rank: null, tags: _tv, lemma: _pl[word] || null, translation: undefined, translationLang: undefined, phonetic: undefined });
+          else dictState.dictMap.set(word, { rank: null, tags: _tv, translation: undefined, translationLang: undefined, phonetic: undefined });
         }
-        for (const word in _pl) {
-          const e = dictState.dictMap.get(word);
-          if (e) { if (typeof e.lemma !== 'string') e.lemma = _pl[word]; }
-          else dictState.dictMap.set(word, { rank: null, tags: [], lemma: _pl[word], translation: undefined, translationLang: undefined, phonetic: undefined });
-        }
-        console.log(`[VocabRadar][dictionary][${_ts()}] 整投影合并完成(Stage 2): tags/lemma 就位，共 ${dictState.dictMap.size} 词`);
+        console.log(`[VocabRadar][dictionary][${_ts()}] 整投影合并完成(Stage 2): tags 就位，共 ${dictState.dictMap.size} 词`);
       } else if (_full === null) {
         // 第三百四十三次：else 原先混打两种形态，掩盖真相——
         //   null = 读取失败（消息通道/扫库异常/ok:false，异常详情已在 word-db 层四条
         //   失败路径 + db-ops 分表 error 显性打出，此处只提示形态不遮蔽）；
         //   built=false = 读到了投影但 meta 缺 built 标记（另一类问题，需重建）。
-        console.warn(`[VocabRadar][dictionary][${_ts()}] 整投影读取失败(null)，仅 ranks 可用（异常详情见上方 word-db error 日志；tags/lemma 为空，高亮不受影响）`);
+        console.warn(`[VocabRadar][dictionary][${_ts()}] 整投影读取失败(null)，仅 ranks 可用（异常详情见上方 word-db error 日志；tags 为空，高亮不受影响）`);
       } else {
         // 第三百四十六次（用户裁定方案 A）：built=false 不再 await 阻塞——Stage 1 的
         //   rank-only Map 已建/settle，即刻放行（词频部分数据先亮），源重建后台跑
         //   （upsert 不清库 + 末块同事务打 __built__），完成后页侧轮询 rebuildPending
-        //   自动刷新就绪行；tags/lemma 高亮全量需重扫。
+        //   自动刷新就绪行；tags 高亮全量需重扫。
         console.warn(`[VocabRadar][dictionary][${_ts()}] 整投影 built=false（库无构建标记/数据残缺）→ 后台源重建补全（346 渐进就绪：先放行词频 ${dictState.dictMap.size} 词，完成后自动刷新）`);
         _kickRebuildBackground(meaningLang, 'Stage2 整投影 built=false（库残缺）');
         // loadedLang 不在此重置——词频级就绪已在 Stage 1 置位；后台段再赋值会在语言
@@ -332,7 +326,7 @@ export async function _loadDict(lang) {
             for (const [word, tags] of wl) {
               const e = dictState.dictMap.get(word);
               if (e) e.tags = tags;
-              else dictState.dictMap.set(word, { rank: null, tags, lemma: null, translation: undefined, translationLang: undefined, phonetic: undefined });
+              else dictState.dictMap.set(word, { rank: null, tags, translation: undefined, translationLang: undefined, phonetic: undefined });
               tagsOnly.set(word, { tags });
             }
             try {
@@ -422,16 +416,16 @@ export async function _loadDict(lang) {
         window.__beaverSwTiming.full = _fd;
         const _o = _fd.idbDetail || {};
         console.log(`[VocabRadar][dictionary][${_ts()}] 整投影 SW 账(SLOW): 源=${_fd.src} 总${(_fd.ms && _fd.ms.total) || '?'}ms ｜ meta对账 ${(_fd.ms && _fd.ms.meta) || 0}ms ｜ IDB ${(_fd.ms && _fd.ms.idb) || 0}ms`
-          + (_fd.idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms）` : ''));
+          + (_fd.idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/meta ${_o.meta || 0}ms）` : ''));
       }
     } catch (e) { /* ignore */ }
     if (proj && proj.built) {
-      // 投影对象是同一词典的字段（rank/tags/lemma），合并为一张全属性词条表。
+      // 投影对象是同一词典的字段（rank/tags），合并为一张全属性词条表。
       // 第一百八十七次·性能修复（用户实测：词典就绪 17093ms＝DCL 后 14.9s）：
-      //   旧实现三轮 Object.keys(...) 各分配一个约 5 万元素的字符串数组，且第二、三轮
+      //   旧实现三轮 Object.keys(...) 各分配一个约 5 万元素的字符串数组，且第二轮
       //   还要各做一次 Map.get + 可能的对象改写。改为 for...in 直接枚举（无中间数组），
-      //   并在第一轮就把 tags/lemma 一并填入（tags/lemmas 基本是 ranks 的子集），
-      //   后两轮只补 ranks 里没有的孤词。合并结果与语义完全不变。
+      //   并在第一轮就把 tags 一并填入（tags 基本是 ranks 的子集），
+      //   后一轮只补 ranks 里没有的孤词。合并结果与语义完全不变。
       const projRanks = proj.ranks || {};
       // 2026-10-05（用户："不是英语，为啥还初始化词典· word-list tags 18,056 ·?"）：
       //   SLOW 路同 FAST 路非 en 脏 tags 修复——历史英文词表脏投影（dataVersion 恒 0
@@ -452,22 +446,17 @@ export async function _loadDict(lang) {
         }
       }
       const projTags = _projTags;
-      const projLemmas = proj.lemmas || {};
       _t0 = performance.now();   // 第一百八十八次：Map 构建段计时
       dictState.dictMap = new Map();
       dictState.maxRank = 0;
       for (const word in projRanks) {
         const _r = projRanks[word];
         if (typeof _r === 'number' && _r > dictState.maxRank) dictState.maxRank = _r;
-        dictState.dictMap.set(word, { rank: _r, tags: projTags[word] || [], lemma: projLemmas[word] || null, translation: undefined, translationLang: undefined, phonetic: undefined });
+        dictState.dictMap.set(word, { rank: _r, tags: projTags[word] || [], translation: undefined, translationLang: undefined, phonetic: undefined });
       }
       for (const word in projTags) {
         if (dictState.dictMap.has(word)) continue;
-        dictState.dictMap.set(word, { rank: null, tags: projTags[word] || [], lemma: projLemmas[word] || null, translation: undefined, translationLang: undefined, phonetic: undefined });
-      }
-      for (const word in projLemmas) {
-        if (dictState.dictMap.has(word)) continue;
-        dictState.dictMap.set(word, { rank: null, tags: [], lemma: projLemmas[word], translation: undefined, translationLang: undefined, phonetic: undefined });
+        dictState.dictMap.set(word, { rank: null, tags: projTags[word] || [], translation: undefined, translationLang: undefined, phonetic: undefined });
       }
       // tagsPromise 落定（SLOW 路合并循环已含 tags；FAST 路在后台 Stage 2 finally 落定，
       //   rebuild/异常分支各自兜底——永不悬空）
@@ -593,7 +582,7 @@ function _ensureTransPackBackground(lang) {
 /**
  * 第一百四十次：从源文件重建/增量补齐词典（装载函数唯一入口）。
  * 流程：解压解码源文件 -> 内存合并为统一词条表（供本页同步查询）-> 分块 upsert 送入
- * 词典库（**不清库**：已有 translation/phonetic/lemma 字段保留，缺失条目被补上）->
+ * 词典库（**不清库**：已有 translation/phonetic 字段保留，缺失条目被补上）->
  * 末块同事务写入 __built__ + expected 实际值。
  * @param {string} lang
  */
@@ -704,12 +693,12 @@ async function _rebuildFromSources(lang) {
   dictState.maxRank = 0;
   for (const [word, rank] of wf) {
     if (typeof rank === 'number' && rank > dictState.maxRank) dictState.maxRank = rank;
-    dictState.dictMap.set(word, { rank, tags: [], lemma: null, translation: undefined, translationLang: undefined, phonetic: undefined });
+    dictState.dictMap.set(word, { rank, tags: [], translation: undefined, translationLang: undefined, phonetic: undefined });
   }
   for (const [word, tags] of wl) {
     const e = dictState.dictMap.get(word);
     if (e) e.tags = tags;
-    else dictState.dictMap.set(word, { rank: null, tags, lemma: null, translation: undefined, translationLang: undefined, phonetic: undefined });
+    else dictState.dictMap.set(word, { rank: null, tags, translation: undefined, translationLang: undefined, phonetic: undefined });
   }
 
   dictState.loadedLang = lang;

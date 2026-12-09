@@ -8,9 +8,9 @@
 //     * text-hint-impl.processTextNode（网页逐块高亮）
 //   - 每批统计：
 //     * 文本字符数 chars / 分词数 tokens / 去重单词数 unique
-//     * 各属性（rank/lemma/tags/释义trans）来源账目：
+//     * 各属性（rank/tags/释义trans）来源账目：
 //       - dict：统一词典（扩展数据域 IDB）直读命中
-//       - asm：内存词频表 / 词形引擎 / 在线翻译 临时组装（组装结果会写回 IDB，下次直读）
+//       - asm：内存词频表 / 在线翻译 临时组装（组装结果会写回 IDB，下次直读）
 //     * 各类跳过（skipSeen 重复词 / cacheHit 本次未查词的缓存命中 / highFreq 高频 / oov 表外）
 //   - 批次环形保留最近 MAX 批，经各模块 getDiagState 的 stats 字段输出到诊断悬浮窗。
 // 同页面内所有处理模块共享本实例（ESM 单例），诊断窗一次看到同一账本。
@@ -38,7 +38,7 @@ export function beginBatch(source, label) {
   const b = {
     source,
     label,
-    legend: 'dict=统一词典(IDB)直读 · asm=词频表/词形引擎/在线翻译组装（并写回IDB）',
+    legend: 'dict=统一词典(IDB)直读 · asm=词频表/在线翻译组装（并写回IDB）',
     ts: nowTs(),
     chars: 0,    // 处理文本字符数
     tokens: 0,   // 分词数（本批所有词）
@@ -47,8 +47,8 @@ export function beginBatch(source, label) {
     cacheHit: 0, // 本批未重新查词、命中全局缓存
     highFreq: 0, // 高频词（rank<=阈值）跳过
     oov: 0,      // 表外词（rank=null 且注释表外词未开）跳过
-    dict: { rank: 0, lemma: 0, tags: 0, trans: 0 },
-    asm: { rank: 0, lemma: 0, tags: 0, trans: 0 }
+    dict: { rank: 0, tags: 0, trans: 0 },
+    asm: { rank: 0, tags: 0, trans: 0 }
   };
   batches.unshift(b);
   if (batches.length > MAX) batches.length = MAX;
@@ -59,7 +59,7 @@ export function countChars(b, n) { if (b) b.chars += (n || 0); }
 export function countTokens(b, n) { if (b) b.tokens += (n || 0); }
 export function countUnique(b, n) { if (b) b.unique += (n || 0); }
 
-/** 属性来源计数：field=rank/lemma/tags/trans，source='dict'（词典直读）或 'asm'（组装） */
+/** 属性来源计数：field=rank/tags/trans，source='dict'（词典直读）或 'asm'（组装） */
 export function incField(b, field, source) {
   if (!b || !b[source] || !(field in b[source])) return;
   b[source][field]++;
@@ -82,8 +82,8 @@ export function resetBatches() { batches = []; }
 
 /**
  * 批次处理完成时的数据来源账本 console.log（②：词典单例化后每次处理写数据来源日志）。
- * 输出：处理了多少文本 / 分了多少词 / 有多少单词，以及各属性（rank/lemma/tags/释义）
- *   dict（统一词典 IDB 直读）vs asm（词频表/词形引擎/在线翻译组装）的真实数量，
+ * 输出：处理了多少文本 / 分了多少词 / 有多少单词，以及各属性（rank/tags/释义）
+ *   dict（统一词典 IDB 直读）vs asm（词频表/在线翻译组装）的真实数量，
  *   和各类跳过计数。同批次统计对象可多次调用（幂等，重复打印不重复计数）。
  * @param {object} b 批次账目对象（beginBatch 返回值）
  */
@@ -94,7 +94,7 @@ export function logBatch(b) {
   const d = b.dict, a = b.asm;
   console.log(
     `[VocabRadar][${b.source}] ${b.label} | ${b.chars}字符 / ${b.tokens}分词 / ${b.unique}单词` +
-    ` | rank 词典=${d.rank}/组装=${a.rank} · lemma 词典=${d.lemma}/组装=${a.lemma}` +
+    ` | rank 词典=${d.rank}/组装=${a.rank}` +
     ` | tags 词典=${d.tags}/组装=${a.tags} · 释义 词典=${d.trans}/组装=${a.trans}` +
     ` | 跳过: 跨批重复=${b.skipSeen} 缓存命中=${b.cacheHit} 高频=${b.highFreq} 表外=${b.oov}`
   );

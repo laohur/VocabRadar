@@ -26,7 +26,7 @@ export function buildSidebar() {
     ${buildTopbarHTML({ form: 'video' })}
     <!-- 语言设置浮层：点击🌐按钮展开，含三种语言下拉菜单 -->
     <!-- 参照 BeaverWord/web AppTopBar.vue 三种语言设计 -->
-    <!-- 界面语言(UI_LANGS 10种) + 目标语言(langListTier 档位列表) + 释义语言(同上，2026-10-29 三档数据集) -->
+    <!-- 界面语言(UI_LANGS 十二语，2026-11-22 第595次 it/hi 递补) + 目标语言(langListTier 档位列表) + 释义语言(同上，2026-10-29 三档数据集) -->
     <div class="beaver-lang-panel" id="beaver-lang-panel">
       <div class="beaver-lang-row">
         <label class="beaver-lang-label" data-i18n="popup.learnLang">Target Language</label>

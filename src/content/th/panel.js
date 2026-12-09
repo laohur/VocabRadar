@@ -39,8 +39,7 @@ import { buildPanelHTML } from './card-build.js';
 export {
   buildPanelCss,      // 卡片样式唯一定义（ws/vs 内嵌卡自组 <style> 用）
   buildPanelHTML,     // header 卡整卡（右键面板/悬浮提示）
-  buildCardInnerHTML, // 卡体结构（悬浮/面板/内嵌共用；opts.markButtons=false 去标记按钮）
-  renderLemmaInto     // 原形行 + 同族词汇组常显渲染
+  buildCardInnerHTML // 卡体结构（悬浮/面板/内嵌共用；opts.markButtons=false 去标记按钮）
 } from './card-build.js';
 export {
   renderQueryCard,    // 查询渲染核心（含相关词汇异步填充）

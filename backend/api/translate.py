@@ -1,6 +1,6 @@
 """翻译 API：/api/translate（{text, from, to} → {ok, text, model}）。
 
-模型路由：取 config <translate>.model（translate_llm 卡片名，默认 Hy-MT2-1.8B，
+模型路由：取 config <translate>.model（translate_llm 卡片名，默认 Hy-MT3-1.8B，
 管理页翻译段下拉按模型名选择；进程内 NLLB 快路径已移除）。错误映射（对齐
 api/ocr.py）：RuntimeError → 503 translate_engine_failed；ValueError → 400
 bad_request。结果不做缓存（plan §2.11）。from 是 JSON 字段名（core 层参数名用 src）。

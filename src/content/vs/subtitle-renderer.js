@@ -29,7 +29,6 @@ import { getAnnotations, getRankMax, rankToStage, resetDiag } from '../../lib/an
 import { findWordPositions } from '../../lib/tokenizer.js';
 // 视频侧栏字幕注释的翻译优先级档（2=视频侧栏，先于网页正文批量）
 import { PRIO_VIDEO, PRIO_LOW } from '../../lib/translator.js';
-import { lemmaFamily } from '../../lib/lemmatizer.js';
 // 用户"评论带上[注音]"：补 getPhoneticsBatch——评论组装前批量预取注音
 // 注音包裹为半角方括号 [x]（20260930 曾误改 /x/，同日用户裁定改回 [x]）
 import { getPhonetic, getPhoneticsBatch } from '../../lib/phonetics.js';
@@ -37,9 +36,6 @@ import { t } from '../../lib/i18n.js';
 import { isBalancedParens, pickCleanShortTrans } from '../../lib/dict-clean.js';
 // 渲染层漏斗上报——计算层有产出但页面无高亮时区分三段过滤（译文/阈值/开关）
 import { reportRender } from '../../lib/ann-diag.js';
-// 原形折叠：diverse-lemmas 语言名单（纯数据无依赖），用于判定
-// 当前目标语是否有词形还原覆盖；无覆盖语种不显示常显原形（中/日原形即本身，无意义）。
-import { LANGUAGES } from '../../lib/vendor/diverse-lemmas/languages.js';
 import { addSubtitle as overlayAddSubtitle } from '../subtitle-overlay.js';
 // 视频侧栏底部对话按钮 —— 对话面板唯一实现在 lib/chat.js
 import { openChatPanel } from '../../lib/chat.js';
@@ -559,15 +555,10 @@ function renderWordPanel() {
 /**
  * 创建单条生词表条目 DOM 元素
  *
- * 原形折叠三件套（lemmaDisplayOf/supportsLemmaLang/toggleLemmaGroup
- * 与下方 createWordPanelItem 内渲染配合）。目标语言缓存不从门面 video-sidebar.js
- * 导入 getVideoLearnLang，避免门面↔子模块循环 import；与 _videoLearnLang 同源
- * （storage learnLanguage），各自监听跟随。
+ * 目标语言缓存不从门面 video-sidebar.js 导入 getVideoLearnLang，避免门面↔子模块
+ * 循环 import；与 _videoLearnLang 同源（storage learnLanguage），各自监听跟随。
  */
 let _renderLearnLang = 'en';
-// 原形折叠诊断：首个词表条目渲染时打一行门闸状态（之后不再打），
-// 用户反馈"没见着原形/折叠按钮"时凭此行区分：扩展未更新 / 语种无覆盖 / 其他。
-let _lemmaDiagDone = false;
 try {
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
     chrome.storage.local.get({ learnLanguage: 'en' }, (res) => {
@@ -598,114 +589,11 @@ try {
 } catch (_) { /* 非扩展上下文默认 en */ }
 
 /**
- * 目标语是否有词形还原覆盖（diverse-lemmas LANGUAGES 名单为准）
- * @param {string} lang 语言码
- * @returns {boolean}
- */
-function supportsLemmaLang(lang) {
-  if (!LANGUAGES) return false;
-  return Object.prototype.hasOwnProperty.call(LANGUAGES, String(lang || '').toLowerCase());
-}
-
-/**
- * 条目展示用原形：有还原结果用还原值，否则用词面小写（原词即原形也说）
- * 用户反馈"首字母还在大写"——历史 IDB 存在表层大小写原形坏档，
- *   此处统一小写（词典惯例），归组键本就小写不受影响。
- * @param {{word:string,lemma?:string|null}} a 注释条目
- * @returns {string} 原形文本（小写键形式）
- */
-function lemmaDisplayOf(a) {
-  const w = String((a && a.word) || '');
-  const l = String((a && a.lemma) || '').trim();
-  return (l || w.toLowerCase() || w).toLowerCase();
-}
-
-/**
- * 同原形归组键（与展示值同口径：lemma 缺失即词面小写）
- * @param {{word:string,lemma?:string|null}} a 注释条目
- * @returns {string}
- */
-function lemmaKeyOf(a) {
-  return lemmaDisplayOf(a).toLowerCase();
-}
-
-/**
- * 原形折叠开关（导出给门面 video-sidebar.js 的点击委托调用）
- *
- * 用户要求"展开的时候再查"——归组查询发生在点击展开瞬间。
- * 展开改纯词单行——此前逐行列词＋释义，但上下文译文常 pending、
- *   家族词多无缓存译文，空释义行像 bug。现同行只列词（`, ` 分隔，块底色，不斜体）：
- *   ①上下文成员（_allAnnotations 现场值，当前词置顶加粗）；②SW 反查整表补齐家族
- *   （lemmaFamily 只要词不要详情，又快一截），去重后追加。用户问"为啥只有大写没有
- *   小写"——去重键大小写不敏感，大写表层会折叠掉小写，展示层统一小写（词典惯例）。
- * @param {HTMLElement} itemEl 生词表条目 div.beaver-word-item
- */
-export function toggleLemmaGroup(itemEl) {
-  if (!itemEl || !itemEl.isConnected) return;
-  const box = itemEl.querySelector('.beaver-w-lemma-group');
-  const btn = itemEl.querySelector('.beaver-w-lemma-toggle');
-  if (!box || !btn) return;
-  // 已展开 → 收起并清空（下次展开重新查，保证与最新数据一致）
-  if (box.style.display !== 'none') {
-    box.style.display = 'none';
-    box.innerHTML = '';
-    btn.classList.remove('open');
-    btn.title = t('th.lemmaExpand');
-    return;
-  }
-  const key = String(box.dataset.lemma || '').toLowerCase();
-  if (!key) return;
-  const seen = new Set();
-  const words = [];
-  const pushWord = (w) => {
-    const s = String(w || '').trim().toLowerCase();
-    if (!s || seen.has(s)) return;
-    seen.add(s);
-    words.push(s);
-  };
-  // 当前词置顶（展示统一小写）
-  pushWord(itemEl.dataset.word || '');
-  for (const m of _allAnnotations) {
-    if (lemmaKeyOf(m) !== key) continue;
-    pushWord(m.word);
-  }
-  if (words.length === 0) return;
-  const selfLower = words[0];
-  box.innerHTML = words.map((w) => (w === selfLower ? `<b>${escapeHtml(w)}</b>` : escapeHtml(w))).join(', ')
-    + `<span class="beaver-w-lemma-more">, …</span>`;
-  box.style.display = '';
-  btn.classList.add('open');
-  btn.title = t('th.lemmaCollapse');
-  // 同族补齐（异步）：整表家族去重后追加；失败/无新增时吃掉占位
-  lemmaFamily(key, _renderLearnLang, 20).then((fam) => {
-    if (!box.isConnected || box.style.display === 'none') return;
-    const ph = box.querySelector('.beaver-w-lemma-more');
-    const extra = [];
-    for (const w of (fam || [])) {
-      const s = String(w || '').trim().toLowerCase();
-      if (!s || seen.has(s)) continue;
-      seen.add(s);
-      extra.push(s);
-    }
-    const html = extra.map((w) => escapeHtml(w)).join(', ');
-    if (ph) ph.outerHTML = extra.length > 0 ? ', ' + html : '';
-    else if (extra.length > 0) box.insertAdjacentHTML('beforeend', ', ' + html);
-  }).catch(() => {
-    const ph = box.querySelector('.beaver-w-lemma-more');
-    if (ph) ph.remove();
-  });
-}
-
-/**
  * 创建单条生词表条目 DOM 元素
- * @param {{word:string,rank:number|null,tags:string[],translations:string[],pending?:boolean,lemma?:string|null}} a
+ * @param {{word:string,rank:number|null,tags:string[],translations:string[],pending?:boolean}} a
  * @returns {HTMLDivElement}
  */
 function createWordPanelItem(a) {
-  if (!_lemmaDiagDone) {
-    _lemmaDiagDone = true;
-    try { log(`原形折叠门闸: learnLang=${_renderLearnLang} 有覆盖=${supportsLemmaLang(_renderLearnLang)} 首词=${(a && a.word) || ''} 原形=${lemmaDisplayOf(a)}`); } catch (_) {}
-  }
   const div = document.createElement('div');
   div.className = 'beaver-word-item' + (a.pending ? ' pending' : '');
   // data-word 统一存规范化键（trim+小写），与 appendWordPanelItems
@@ -733,24 +621,6 @@ function createWordPanelItem(a) {
   // 用户要求"音标前加一个喇叭按钮"。点击朗读单词（Web Speech API）。
   // 用户要求"喇叭音标应当紧贴"，去掉两者之间的空格
   html += ` <button class="beaver-w-speak" data-word="${escapeHtml(a.word || '')}" title="🔊">🔊</button><span class="beaver-w-phonetic" data-word="${escapeHtml(a.word || '')}"></span>`;
-  // 词形：词汇表显示词形还原原形（running→run）。
-  //   与悬浮提示/右键面板的 lemma-row 一致，仅当原形不同于词面时显示。
-  // 用户要求"词形还原即便原形也要说，右加上折叠符号，
-  //   若展开列出所有同原词形的单词，展开的时候再查"。
-  //   词形还原有覆盖的语种（diverse-lemmas LANGUAGES 名单，如 en/de/fr 有，zh/ja 无）常显
-  //   原形 chip＋折叠（toggleLemmaGroup，懒查）；无覆盖语种（中/日等）沿用旧口径（仅原形≠词面时显示）。
-  // 用户要求 chip 化——"从Lemma: word▶ 改为斜体+底色，
-  //   点击展开，移除前后缀"。原形 chip 即按钮（斜体＋底色见 CSS），无"原形："前缀
-  //   无 ▶/▼ 后缀，展开态靠 .open 换底色区分，title 保留文字说明。
-  const lemmaText = lemmaDisplayOf(a);
-  if (supportsLemmaLang(_renderLearnLang)) {
-    html += ` <button class="beaver-w-lemma-toggle" data-lemma="${escapeHtml(lemmaText)}" title="${escapeHtml(t('th.lemmaExpand'))}">${escapeHtml(lemmaText)}</button><div class="beaver-w-lemma-group" data-lemma="${escapeHtml(lemmaText)}" style="display:none"></div>`;
-  } else {
-    const lemma = (a.lemma || '').trim();
-    if (lemma && lemma.toLowerCase() !== String(a.word || '').toLowerCase()) {
-      html += ` <span class="beaver-w-lemma">${escapeHtml(t('th.lemma'))}: ${escapeHtml(lemma)}</span>`;
-    }
-  }
   html += ` <span class="beaver-w-trans">${transText}</span>`;
   if (tagsText) html += ` <span class="beaver-w-tags">${tagsText}</span>`;
   if (rankText) html += ` <span class="beaver-w-rank">${rankText}</span>`;
@@ -1240,7 +1110,7 @@ function fillSlotAnnotations(slot, sub, anns) {
       html += `<span class="beaver-ann-word">${escapeHtml(a.word || '')}</span>`;
       // 用户要求"音标前加一个喇叭按钮"。点击朗读单词（Web Speech API）。
       html += `<button class="beaver-ann-speak" data-word="${escapeHtml(a.word || '')}" title="🔊">🔊</button>`;
-      // 2. 注音（异步填充，phonemize 懒加载 5MB bundle）
+      // 2. 注音（异步查询 VocabPhoneticMap，SW 侧按语懒加载）
       //    用户要求"用在单词详细注释的时候"，仅详细模式显示
       html += `<span class="beaver-ann-phonetic" data-word="${escapeHtml(a.word || '')}"></span>`;
       // 3. 阶数（如有；不显示原始 rank 数字，只显示阶数）
@@ -1274,9 +1144,10 @@ function fillSlotAnnotations(slot, sub, anns) {
     line.innerHTML = `<div class="beaver-ann-content">${html}</div>`;
     annContainer.appendChild(line);
     // 注音异步填充（仅详细模式）
-    // 用户要求"使用 phonemize 给单词注音，用在单词详细注释的时候"。
-    //   phonetics.getPhonetic 懒加载 phonemize-bundle.mjs（5.1MB），首次调用 1-2 秒，
-    //   后续命中 _cache Map 直接返回。await 期间 line 可能被 fillSlotAnnotations 重绘移除，
+    // 用户要求"使用 phonemize 给单词注音，用在单词详细注释的时候"（第613次起
+    //   数据源换为 VocabPhoneticMap 数据集）。phonetics.getPhonetic 经 SW 查表，
+    //   首次查某语需下载/解压映射表，后续命中 _cache Map 直接返回。
+    //   await 期间 line 可能被 fillSlotAnnotations 重绘移除，
     //   故 await 后校验 line.isConnected，避免向已脱离 DOM 的 span 写入（无效且浪费）。
     if (_detailMode && a.word) {
       fillPhoneticAsync(line, a.word, sub && sub.text);
@@ -1304,8 +1175,7 @@ async function fillPhoneticAsync(line, word, context) {
   // 加载中占位符（让用户知道注音正在加载）
   span.textContent = '…';
   try {
-    // 日文连带上下文查注音——字幕整句透传，ja 包内句 parse 取 token 读法；
-    //   非 ja 语言忽略 context 参数，行为不变。
+    // 注音统一走目标语言查表；context 仅为旧 ja 句级形态分析保留，现已忽略（第613次）。
     const phon = await getPhonetic(word, undefined, context);
     // await 期间 line 可能已被重绘移除（fillSlotAnnotations 重建 annContainer.innerHTML）
     if (!line.isConnected) {
@@ -1699,15 +1569,12 @@ function formatAnnotationLine(a, forComment, phon) {
   const transArr = a.translations || [];
   const tags = (a.tags && a.tags.length > 0) ? a.tags.join(',') : '';
   const stage = rankToStage(a.rank);  // 含 null/0 → th.outside（随 UI 语言，20261014）
-  // 用户"评论带上[注音]，{原形}若非原形"：评论行单词后带 [注音]
-  //   （getPhoneticsBatch 批量预取，缺失回空不拼）；词面非原形（a.lemma 与 word
-  //   大小写不敏感不等，同 ws/scanner.js 口径）再带 {原形}。复制路径不传参维持原格式。
+  // 用户"评论带上[注音]"：评论行单词后带 [注音]
+  //   （getPhoneticsBatch 批量预取，缺失回空不拼）。复制路径不传参维持原格式。
   // 包裹符号用斜线 / /（20260930 曾改 / /，同日裁定改回 [ ]，20261029 用户裁定再改回 / /）。
   let head = a.word;
   if (forComment) {
     if (phon) head += ` /${phon}/`;
-    const lemma = (a.lemma || '').trim();
-    if (lemma && lemma.toLowerCase() !== String(a.word || '').toLowerCase()) head += ` {${lemma}}`;
   }
   // 20261030 用户裁定：空字段"-"占位纯属垃圾——空段（无释义/无标签）整段丢弃
   const segs = [head, transArr.length > 0 ? transArr.join('；') : '', tags, stage];

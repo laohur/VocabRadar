@@ -18,10 +18,12 @@ import { translate, translateSentence, getLastTranslateChannel } from '../../lib
 // 用户裁定"本应该只插入短释义"：插入口径为 pickCleanShortTrans 首条短义项
 import { pickCleanShortTrans, splitTransLines } from '../../lib/dict-clean.js';
 import { getPhonetic } from '../../lib/phonetics.js';
+// 第613次：主动查询优先用 LLM 查释义+音标（失败/未配置回退本地词典与数据集）
+import { llmLookupWord } from '../../lib/llm-lookup.js';
 import { t } from '../../lib/i18n.js';
 import { thState, PANEL_ID, formatStage, isContextValid, speak } from './core.js';
 // 结构自愈需要整卡重建（2026-10-27 右键报障，见 renderQueryCard 内守卫注释）
-import { renderLemmaInto, buildPanelHTML, buildCardInnerHTML } from './card-build.js';
+import { buildPanelHTML, buildCardInnerHTML } from './card-build.js';
 import { fillRelated } from './card-related.js';
 import { bindMarkButtons } from './card-mark.js';
 // 卡内 chat 按钮——对话面板唯一实现在 lib/chat.js（lib 层，无循环）
@@ -103,7 +105,7 @@ export function setLastQueryRange(range) { lastQueryRange = range; }
 /**
  * 查询渲染核心（右键面板与内嵌卡片共用）
  * 把查询文本的 词典/翻译 结果渲染进 root。root 的 DOM 结构 = buildCardInnerHTML()
- * （.word/.stage/.phonetic-row/.lemma-row/.lemma-group/.related-row/.trans-row/
+ * （.word/.stage/.phonetic-row/.related-row/.trans-row/
  * .tags-row/.footer），右键浮动面板的 shadowRoot、悬浮卡 shadowRoot 与侧栏 query
  * 标签的内嵌卡片容器皆满足。
  * 算法（用户裁定）：①先查词典 ②词典外才翻译 ③翻译后分词——多词仅翻译；
@@ -153,18 +155,6 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
   q('.stage').textContent = '';
   // 第561次三轮：卡片改键值对布局后，行内是静态字段名（.kv-label）+值单元格
   //   （.kv-value）——重置只清值单元格并把行藏起，绝不清空整行（会删掉字段名列）
-  const lemmaRow = q('.lemma-row');
-  if (lemmaRow) {
-    lemmaRow.style.display = 'none';
-    const lv = lemmaRow.querySelector('.kv-value');
-    if (lv) lv.innerHTML = '';
-  }
-  const lemmaGroup = q('.lemma-group');
-  if (lemmaGroup) {
-    lemmaGroup.style.display = 'none';
-    const gv = lemmaGroup.querySelector('.kv-value');
-    if (gv) gv.innerHTML = '';
-  }
   q('.tags-row').innerHTML = '';
   // 第561次：相关词汇行重置（新查询先隐藏，单词路径再异步填充）
   const relRow = q('.related-row');
@@ -177,17 +167,40 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
   if (tagsSection) tagsSection.style.display = 'none';
   q('.trans-row').innerHTML = '';
 
+  // 第613次：主动查询优先用 LLM 查释义+音标（自动扫描/侧注不走这里）。
+  //   本地词典/数据集先上屏，LLM 结果稍后覆盖；失败保留本地结果，不遮蔽。
+  let llmTransWon = false;
+  let llmPhonetic = '';
+  const isWordQuery = !isMultiWordText(word);
+  const applyLlmLookup = (r) => {
+    if (!r || !r.ok || !alive()) return;
+    if (r.phonetic) {
+      llmPhonetic = r.phonetic;
+      q('.phonetic-row').textContent = r.phonetic;
+    }
+    if (r.translation) {
+      llmTransWon = true;
+      q('.trans-row').innerHTML = splitTransLines([r.translation]).map(row => `<div>${row}</div>`).join('');
+      lastQueryTranslations = [r.translation];
+      lastQueryIsSegment = false;
+    }
+    refresh();
+  };
+  if (isWordQuery && isContextValid()) {
+    llmLookupWord(word).then(applyLlmLookup).catch(() => { /* 本地结果兜底 */ });
+  }
+
   // 音标异步加载（词典命中路径用；词典外分支在 async 块内自行处理/清空）
   // 用户裁定"查询到非单词，多个词的时候，不要注音，不要词形还原"：
   //   多词/整段不注音——多词无对应单词条目音标，异步回填会覆盖词典外分支的清空
-  if (word && isContextValid() && !isMultiWordText(word)) {
+  if (word && isContextValid() && isWordQuery) {
     getPhonetic(word).then((phon) => {
-      if (alive()) {
+      if (alive() && !llmPhonetic) {
         q('.phonetic-row').textContent = phon || '';
         refresh();
       }
     }).catch(() => {
-      q('.phonetic-row').textContent = '';
+      if (!llmPhonetic) q('.phonetic-row').textContent = '';
     });
   }
 
@@ -208,8 +221,8 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
 
     if (!fullRec) {
       // ②词典外 → 翻译整个选区
-      q('.phonetic-row').textContent = '';
-      q('.trans-row').innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
+      if (!llmPhonetic) q('.phonetic-row').textContent = '';
+      if (!llmTransWon) q('.trans-row').innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
       // ③多词/长文判定（第570次自翻译后分词处前移分流）：多词走句翻译
       //   translateSentence——句缓存 30 天过期、不写词典（旧实现借道 translate()
       //   把整句译文按 word|lang 主键永久写进词典，"多词仅翻译"注释与实现不符
@@ -218,11 +231,11 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
       const isMultiWord = tokens.length > 1 || trimmed.length > 24;
       let translated = null;
       try {
-        translated = isContextValid()
+        translated = (!llmTransWon && isContextValid())
           ? await (isMultiWord ? translateSentence(trimmed) : translate(trimmed, true))
           : null;
       } catch (e) { translated = null; }
-      if (alive()) {
+      if (alive() && !llmTransWon) {
         q('.trans-row').textContent = translated || '';
         // 词典外＝文段翻译路径——整段译文入缓存，标记来源（插入时插整段）
         lastQueryTranslations = translated ? [translated] : [];
@@ -231,20 +244,18 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
         console.log(`[VocabRadar][text-hint] 右键翻译(词典外, len=${trimmed.length}): ${translated ? '成功' : '失败'}${ch ? ' 渠道:' + ch : ''}`);
       }
       // 单词 OOV：补全属性（词阶/原形/注音）
-      if (!isMultiWord && translated && isContextValid()) {
+      if (!llmTransWon && !isMultiWord && translated && isContextValid()) {
         const info = await queryWordForPanel(lower, trimmed);
         if (info && info.isWord && alive()) {
           let stg = formatStage(info.rank);
           if (stg.indexOf('NaN') !== -1) stg = t('th.outside');
           q('.stage').textContent = stg;
           if (headerStage) headerStage.textContent = stg;
-          // 原形行 + 同族组常显（共用 renderLemmaInto，悬浮共用）
-          renderLemmaInto(root, trimmed, info.lemma);
           if (info.phonetic) {
-            q('.phonetic-row').textContent = info.phonetic;
-          } else {
+            if (!llmPhonetic) q('.phonetic-row').textContent = info.phonetic;
+          } else if (!llmPhonetic) {
             getPhonetic(trimmed).then((phon) => {
-              if (alive()) q('.phonetic-row').textContent = phon || '';
+              if (alive() && !llmPhonetic) q('.phonetic-row').textContent = phon || '';
             }).catch(() => {});
           }
         }
@@ -255,17 +266,15 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
 
     // ④词典命中：沿用单词面板流程
     // queryWordForPanel 从统一词典 IDB 读取完整记录，返回时
-    //   rank/tags/lemma/phonetic 已就绪，translation 可能是缓存的或 pending。
+    //   rank/tags/phonetic 已就绪，translation 可能是缓存的或 pending。
     //   不阻塞等待翻译完成——有啥先显示啥，翻译异步填充。
     const info = await queryWordForPanel(lower, word);
     if (info && info.isWord) {
-      // === 立即显示 rank/tags/lemma（来自 IDB，不等待翻译）===
+      // === 立即显示 rank/tags（来自 IDB，不等待翻译）===
       let stage = formatStage(info.rank);
       if (stage.indexOf('NaN') !== -1) stage = t('th.outside');
       q('.stage').textContent = stage;
       if (headerStage) headerStage.textContent = stage;
-      // 词形还原原形 + 同族组常显（多词/整段不显示词形还原——用户裁定）
-      if (!isMultiWordText(word)) renderLemmaInto(root, word, info.lemma);
       // 标签
       const tags = info.tags || [];
       console.log(`[VocabRadar][text-hint] 查询卡词表标签: isWord=${info.isWord} tags=${tags.length}`, tags);
@@ -280,19 +289,22 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
       });
       // 翻译结果显示：已缓存直接显示；pending 显示浮动省略号（动画三点），翻译完成替换；
       //   翻译失败移除省略号留空，不显示"No definition"。
+      //   第613次：LLM 已回填时不覆盖（LLM 优先）。
       const trans = info.translations || [];
       // 缓存释义数组供 show in page 取短释；词典命中＝非文段来源
-      lastQueryTranslations = trans;
-      lastQueryIsSegment = false;
-      if (trans.length > 0) {
+      if (!llmTransWon) {
+        lastQueryTranslations = trans;
+        lastQueryIsSegment = false;
+      }
+      if (trans.length > 0 && !llmTransWon) {
         // 用户报障"查询卡片释义没有分拆"：单条释义内按 | 词性段拆行（letter 案例）
         q('.trans-row').innerHTML = splitTransLines(trans).map(row => `<div>${row}</div>`).join('');
-      } else if (info.pending) {
+      } else if (info.pending && !llmTransWon) {
         q('.trans-row').innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
         refresh();
         if (isContextValid()) {
           translate(word, true).then((translated) => {
-            if (alive()) {
+            if (alive() && !llmTransWon) {
               if (translated) {
                 // 词典词翻译回填同样按 | 拆行（来源仍为词典路径，非文段）
                 q('.trans-row').innerHTML = splitTransLines([translated]).map(row => `<div>${row}</div>`).join('');
@@ -307,12 +319,12 @@ export async function renderQueryCard(root, trimmed, onUpdate, isAlive, opts) {
               refresh();
             }
           }).catch(() => {
-            if (alive()) {
+            if (alive() && !llmTransWon) {
               q('.trans-row').textContent = '';
             }
           });
         }
-      } else {
+      } else if (!llmTransWon) {
         q('.trans-row').textContent = '';
       }
     } else {
@@ -673,35 +685,33 @@ export function showInsertFeedback(q, ok, msg) {
 /**
  * 查询单词（右键面板用），返回完整信息（不受词频阈值限制）
  *
- * 此函数不阻塞翻译：返回时 rank/tags/lemma/phonetic 已就绪，
+ * 此函数不阻塞翻译：返回时 rank/tags/phonetic 已就绪，
  *   translation 可能是缓存的（pending=false）或待查询的（pending=true）。
  *   调用方根据 pending 决定是否显示占位省略号并异步获取翻译。
  *
  * @param {string} lower 小写单词
  * @param {string} original 原始大小写
- * @returns {Promise<{isWord,rank,tags,lemma,translations,pending,phonetic}>}
+ * @returns {Promise<{isWord,rank,tags,translations,pending,phonetic}>}
  */
 export async function queryWordForPanel(lower, original) {
-  // 从统一词典 IDB 读取完整记录（rank/lemma/tags/translation/phonetic/related）
+  // 从统一词典 IDB 读取完整记录（rank/tags/translation/phonetic/related）
   const full = await lookupFull(lower);
   const rank = full ? full.rank : null;
   const tags = full ? (full.tags || []) : [];
-  const lemma = full ? full.lemma : null;
   const phonetic = full ? full.phonetic : null;
 
   // 检查 IDB 中是否已有有效翻译（语言匹配）
   if (full && full.translation && full.translationLang === thState.meaningLang) {
     // 翻译缓存命中，直接返回
-    console.log(`[VocabRadar][text-hint] 右键查词 "${lower}": IDB缓存命中 (rank=${rank}, tags=[${tags.join(',')}], lemma=${lemma || '无'}, phonetic=${phonetic ? '已缓存' : '无'}, translation="${full.translation}")`);
-    return { isWord: true, rank, tags, lemma, translations: [full.translation], pending: false, phonetic };
+    console.log(`[VocabRadar][text-hint] 右键查词 "${lower}": IDB缓存命中 (rank=${rank}, tags=[${tags.join(',')}], phonetic=${phonetic ? '已缓存' : '无'}, translation="${full.translation}")`);
+    return { isWord: true, rank, tags, translations: [full.translation], pending: false, phonetic };
   }
 
   // 翻译未缓存或语言不匹配，标记 pending
   const known = [];
   if (rank !== null) known.push(`rank=${rank}`);
   if (tags.length > 0) known.push(`tags=[${tags.join(',')}]`);
-  if (lemma) known.push(`lemma=${lemma}`);
   if (phonetic) known.push(`phonetic=已缓存`);
   console.log(`[VocabRadar][text-hint] 右键查词 "${lower}": 已知=[${known.join(', ') || '无'}], 待查翻译(${thState.meaningLang})`);
-  return { isWord: true, rank, tags, lemma, translations: [], pending: true, phonetic };
+  return { isWord: true, rank, tags, translations: [], pending: true, phonetic };
 }

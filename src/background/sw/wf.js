@@ -76,7 +76,7 @@ function getWfFilesJsonFor(src, base, init) {
   if (!p) {
     p = (async () => {
       try {
-        // 黑洞防护（与 lemmas-engine 同类）：fetch 无 signal 时源网络挂起会拖死
+        // 黑洞防护：fetch 无 signal 时源网络挂起会拖死
         //   整条词频装载链，改用带超时 fetch（小 json 10s 足够）。
         const res = await fetchWithTimeout(base + 'files.json',
           Object.assign({ credentials: 'omit', cache: 'no-store' }, init), 10000);

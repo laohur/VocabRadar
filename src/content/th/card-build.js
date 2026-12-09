@@ -2,175 +2,17 @@
 // 卡片公共构建（第561次自 panel.js 拆出，src/content/th/card-build.js）
 // 职责：悬浮提示 / 右键面板 / 侧栏内嵌查询卡共用的卡片静态构建——
 //   buildPanelCss（唯一样式定义）、buildPanelHTML（header 卡）、
-//   buildCardInnerHTML（卡体，悬浮/面板/内嵌三处复用）、
-//   renderLemmaInto（原形行 + 同族词汇组渲染，原形 chip 已退役）、
-//   fillFamilyGroup（同族词汇组填充，自动免点击）。
+//   buildCardInnerHTML（卡体，悬浮/面板/内嵌三处复用）。
 // 与 panel.js 的关系：panel.js 门面 re-export 本文件导出符号，既有引用方
 //   （tooltip.js / ws/ui.js / vs/actions.js）import 路径不变。
+// 第597次：词形还原功能移除——原形行/同族词汇组渲染（renderLemmaInto/
+//   fillFamilyGroup）与相关样式、DOM 行一并删除。
 // =============================================================================
 
-// 词形还原覆盖语种名单（纯数据无依赖）——无覆盖语种不显示同族组（中/日原形即本身）。
-import { LANGUAGES } from '../../lib/vendor/diverse-lemmas/languages.js';
 import { t } from '../../lib/i18n.js';
 // 用户裁定（"图示字符显示不出来，换成小图标"）：品牌行内联 SVG 小图标由
 //   sidebar-topbar.js 唯一定义。
 import { brandIconSVG } from '../../lib/sidebar-topbar.js';
-// 同族反查（SW LEMMATIZE_FAMILY 消息）：同族词汇组自动填充的数据源
-import { lemmaFamily } from '../../lib/lemmatizer.js';
-
-// 目标语言缓存自建（th 模块各自读 storage，不跨模块搬状态）。
-let _thLearnLang = 'en';
-try {
-  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get({ learnLanguage: 'en' }, (res) => {
-      if (res && typeof res.learnLanguage === 'string' && res.learnLanguage) _thLearnLang = res.learnLanguage;
-    });
-    if (chrome.storage.onChanged) {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && changes.learnLanguage && typeof changes.learnLanguage.newValue === 'string' && changes.learnLanguage.newValue) {
-          _thLearnLang = changes.learnLanguage.newValue;
-        }
-      });
-    }
-  }
-} catch (_) { /* 非扩展上下文默认 en */ }
-
-/** 本文件内小 HTML 转义 */
-function escHtml(s) {
-  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-/**
- * 目标语是否有词形还原覆盖（diverse-lemmas LANGUAGES 名单为准）
- * @param {string} lang 语言码
- * @returns {boolean}
- */
-function supportsLemmaLang(lang) {
-  if (!LANGUAGES) return false;
-  return Object.prototype.hasOwnProperty.call(LANGUAGES, String(lang || '').toLowerCase());
-}
-
-/**
- * 渲染卡片原形行 + 同族词汇组（悬浮提示与右键面板共用，tooltip.js 也调此函数）
- *
- * 第561次二轮（用户裁定"Word family 都默认展开了，还带标签按钮干啥"）：
- *   原形 chip（可点击按钮）退役——同族词汇组常显免点击。第561次三轮（用户裁定
- *   "字段多，都改键值对格式"）：本函数只写各行的 .kv-value 值单元格，字段名在
- *   buildCardInnerHTML 的 .kv-label 静态列。
- * 口径：①有覆盖语种且单词查询 → 同族组常显（查询词加粗置顶 + SW 反查同族异步追加），
- *   原形≠词面时"原形"行显示原形；
- *   ②"首字母大写"——历史 IDB 表层大小写坏档到显示层统一小写（词典惯例）；
- *   ③无覆盖语种仅 lemma≠词面时保留"原形"行（同族组无从反查，不显示）。
- * @param {ShadowRoot} shadow 卡片 shadow root
- * @param {string} word 查询词面
- * @param {string|null} lemma 原形（可空）
- */
-export function renderLemmaInto(shadow, word, lemma) {
-  if (!shadow) return;
-  const row = shadow.querySelector('.lemma-row');
-  const box = shadow.querySelector('.lemma-group');
-  if (!row || !box) return;
-  const rowVal = row.querySelector('.kv-value');
-  const boxVal = box.querySelector('.kv-value');
-  if (!rowVal || !boxVal) return;
-  let lem = String(lemma || '').trim().toLowerCase();
-  const wordLower = String(word || '').trim().toLowerCase();
-  const single = /^\S+$/.test(String(word || '').trim());
-  if (!lem && supportsLemmaLang(_thLearnLang) && single) lem = wordLower;
-  if (supportsLemmaLang(_thLearnLang) && lem && single) {
-    // 原形行：原形≠词面才显示（原形即词面时信息为零）
-    if (lem !== wordLower) {
-      rowVal.innerHTML = `<b>${escHtml(lem)}</b>`;
-      row.style.display = '';
-    } else {
-      row.style.display = 'none';
-      rowVal.innerHTML = '';
-    }
-    box.dataset.lemma = lem;
-    fillFamilyGroup(box, lem, wordLower);
-  } else if (lem && lem !== wordLower) {
-    rowVal.innerHTML = `<b>${escHtml(lem)}</b>`;
-    row.style.display = '';
-    box.style.display = 'none';
-    boxVal.innerHTML = '';
-  } else {
-    row.style.display = 'none';
-    rowVal.innerHTML = '';
-    box.style.display = 'none';
-    boxVal.innerHTML = '';
-  }
-}
-
-// 同族词预览条数（用户裁定"同族词若过多，那就先显示五个，多了之外再展开"）
-const FAMILY_PREVIEW = 5;
-// 同族反查上限（swLemmaFamily 硬上限 100；源表更大时展开后以 ", …" 明示截断）
-const FAMILY_LIMIT = 100;
-
-/**
- * 填充同族词汇组（renderLemmaInto 常显调用；面板与悬浮共用）
- *
- * 第561次三轮（用户裁定）：先显示五个（查询词/原形置顶加粗计入），超出部分收进
- *   "展开全部（N）"按钮，点击原位展开全量（反查上限 100；源表更大时尾缀 ", …"
- *   如实截断不遮蔽）。
- * 数据源只有词形整表家族（卡片是单查询词，无词表上下文）：lemmaFamily 只要词，
- * 失败保留置顶词预览不报错。
- * @param {HTMLElement} box .lemma-group 行（内含 .kv-value 值单元格）
- * @param {string} key 原形（小写，反查键）
- * @param {string} wordLower 查询词小写（置顶加粗；与 key 不同时两项都列）
- */
-function fillFamilyGroup(box, key, wordLower) {
-  const boxVal = box.querySelector('.kv-value');
-  if (!boxVal) return;
-  // 显示本行（二轮回归修复：初始 style="display:none"，漏切则同族词整行不见）
-  box.style.display = '';
-  const seenF = new Set();
-  const head = [];   // 置顶加粗段（查询词/原形）；家族词进 extra，两段互不混写
-  const pushHead = (w) => {
-    const s = String(w || '').trim().toLowerCase();
-    if (!s || seenF.has(s)) return;
-    seenF.add(s);
-    head.push(s);
-  };
-  pushHead(wordLower);
-  pushHead(key);
-  const bold = (w) => `<b>${escHtml(w)}</b>`;
-  // 预览渲染：head + 家族词补足到 FAMILY_PREVIEW；剩余数进展开按钮，点击原位展开
-  const renderPreview = (extra, total) => {
-    const preview = extra.slice(0, Math.max(0, FAMILY_PREVIEW - head.length));
-    let html = head.map(bold).join(', ');
-    if (preview.length) html += ', ' + preview.map(escHtml).join(', ');
-    const shown = head.length + preview.length;
-    const remaining = Math.max(0, (total || shown) - shown);
-    if (remaining > 0) {
-      html += ` <button type="button" class="family-expand">${escHtml(t('th.familyExpand'))}（${remaining}）</button>`;
-    }
-    boxVal.innerHTML = html;
-    const btn = boxVal.querySelector('.family-expand');
-    if (btn) {
-      btn.onclick = () => {
-        let full = head.map(bold).join(', ');
-        if (extra.length) full += ', ' + extra.map(escHtml).join(', ');
-        if (total > head.length + extra.length) full += '<span class="lemma-more">, …</span>';
-        boxVal.innerHTML = full;
-      };
-    }
-  };
-  renderPreview([], head.length);
-  lemmaFamily(key, _thLearnLang, FAMILY_LIMIT).then((fam) => {
-    if (!box.isConnected || box.style.display === 'none') return;
-    const extra = [];
-    const total = (fam && typeof fam.total === 'number') ? fam.total : head.length;
-    for (const w of ((fam && fam.words) || [])) {
-      const s = String(w || '').trim().toLowerCase();
-      if (!s || seenF.has(s)) continue;
-      seenF.add(s);
-      extra.push(s);
-    }
-    renderPreview(extra, total);
-  }).catch(() => {
-    /* 反查失败保留置顶词预览，无展开按钮 */
-  });
-}
 
 // === 卡片样式与结构（原 panel.js 段整体平移） ===
 
@@ -214,10 +56,6 @@ export function buildPanelCss() {
       .kv-label { font-size: 12px; color: #5a6b5e; padding: 3px 12px 3px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; }
       .kv-value { padding: 3px 0 3px 10px; font-size: 13px; color: #1a1f1a; line-height: 1.7; word-break: break-word; min-width: 0; }
       .kv-value b { color: #1a1f1a; font-weight: 500; }
-      /* 同族词展开按钮（用户裁定"先显示五个，多了之外再展开"） */
-      .family-expand { border: 0; background: transparent; color: #2e6b43; cursor: pointer; font-size: 12px; padding: 0 2px; text-decoration: underline; }
-      .family-expand:hover { filter: brightness(1.1); }
-      .lemma-more { color: #8a918a; }
       /* My Words 标记按钮（🏁=生词/✓=熟词）。默认低调半透明，
          hover 浅绿底；active（该词已在对应表）浅绿底＋描边常亮，一眼可辨当前归属。
          第561次二轮：侧栏内嵌查询卡不再渲染此二按钮（buildCardInnerHTML
@@ -289,14 +127,6 @@ export function buildCardInnerHTML(opts) {
     <!-- 第561次三轮（用户裁定"字段多，都改键值对格式"）：字段名左列（.kv-label）、
          内容右列（.kv-value），label 右描边为对齐分割线；行显隐由各渲染方切 display -->
     <div class="kv-table">
-      <div class="kv-row lemma-row" style="display:none">
-        <div class="kv-label">${t('th.lemma')}</div>
-        <div class="kv-value"></div>
-      </div>
-      <div class="kv-row lemma-group" style="display:none">
-        <div class="kv-label">${t('th.familyWords')}</div>
-        <div class="kv-value"></div>
-      </div>
       <div class="kv-row related-row" style="display:none">
         <div class="kv-label">${t('th.relatedWords')}</div>
         <div class="kv-value"></div>

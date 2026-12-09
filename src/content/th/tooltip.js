@@ -21,10 +21,12 @@ import { translate, primeTranslator } from '../../lib/translator.js';
 import { t } from '../../lib/i18n.js';
 import { isBalancedParens, pickCleanShortTrans, splitTransLines } from '../../lib/dict-clean.js';
 import { getPhonetic } from '../../lib/phonetics.js';
+// 第613次：主动查询（飘窗上屏/点击）优先用 LLM 查释义+音标
+import { llmLookupWord } from '../../lib/llm-lookup.js';
 import {
   thState, TOOLTIP_ID, formatStage, isContextValid, speak
 } from './core.js';
-import { buildPanelHTML, hidePanel, queryWordForPanel, renderLemmaInto, bindMarkButtons, showInsertFeedback } from './panel.js';
+import { buildPanelHTML, hidePanel, queryWordForPanel, bindMarkButtons, showInsertFeedback } from './panel.js';
 import { validateSpan, unwrapSingle, backfillSideAnnotation } from './scan.js';
 // 第561次：相关词汇行异步填充（自包含模块，与 panel.js renderQueryCard 同款调用）
 import { fillRelated } from './card-related.js';
@@ -65,7 +67,6 @@ export function ensureTooltip() {
   `;
   const shadow = thState.tooltip.attachShadow({ mode: 'open' });
   shadow.innerHTML = buildCardHTML();
-  // 第561次二轮：原形 chip 退役（同族组随 renderLemmaInto 常显免点击），无点击委托
   document.documentElement.appendChild(thState.tooltip);
 
   // 用户要求"漂浮提示无停留时间，鼠标挪走一些距离就消失"：
@@ -101,24 +102,25 @@ export function showTooltip(data, anchorRect, opts) {
   shadow.querySelector('.stage').textContent = stage;
   shadow.querySelector('.panel-header .header-stage').textContent = stage;
 
-  // 音标：异步加载（phonemize bundle 5.1MB 首次 1-2 秒，后续命中缓存）
+  // 音标：优先用 LLM 结果（data.phonetic 由 startLlmLookup 回填）；未到达时查数据集。
   const phoneticEl = shadow.querySelector('.phonetic-row');
   if (data.word && phoneticEl && isContextValid()) {
-    phoneticEl.textContent = '…';
-    getPhonetic(data.word).then((phon) => {
-      if (thState.tooltipWord === data.word && thState.tooltip && thState.tooltip.style.display !== 'none') {
-        phoneticEl.textContent = phon || '';
-      }
-    }).catch(() => {
-      if (thState.tooltipWord === data.word) phoneticEl.textContent = '';
-    });
+    if (typeof data.phonetic === 'string') {
+      phoneticEl.textContent = data.phonetic;
+    } else {
+      phoneticEl.textContent = '…';
+      getPhonetic(data.word).then((phon) => {
+        if (data.llmPhonetic) return;  // LLM 已回填，不让数据集后到覆盖
+        if (thState.tooltipWord === data.word && thState.tooltip && thState.tooltip.style.display !== 'none') {
+          phoneticEl.textContent = phon || '';
+        }
+      }).catch(() => {
+        if (!data.llmPhonetic && thState.tooltipWord === data.word) phoneticEl.textContent = '';
+      });
+    }
   } else if (phoneticEl) {
     phoneticEl.textContent = '';
   }
-
-  // 词形还原原形：走面板共用 renderLemmaInto，常显 chip＋小写归一
-  //  （第561次：chip 建立即自动展开同族词汇组，不用点击）
-  renderLemmaInto(shadow, data.word, data.lemma);
 
   // 第561次：相关词汇异步填充（悬浮卡 DOM 复用，先重置再填；alive 守卫防旧词
   //   异步回写新词卡片。键值对布局下只清 .kv-value 值单元格，保留字段名列）
@@ -344,7 +346,33 @@ function flushHoverShow(checkPointer) {
     const y = thState.lastPointerY;
     if (x < r.left - pad || x > r.right + pad || y < r.top - pad || y > r.bottom + pad) return;
   }
+  // 第613次：飘窗真正上屏后才启动 LLM 查询（快速划过不触发），结果原地重渲
+  startLlmLookup(p.el, p.data, p.rect);
   showTooltip(p.data, p.rect, p.opts);
+}
+
+// 第613次：主动查询优先 LLM（释义+音标）。本地词典/数据集先上屏，LLM 后到覆盖；
+//   失败保留本地结果；同词并发由 llmLookupWord 内部去重。
+function startLlmLookup(el, data, rect) {
+  const word = String(data.word || '').trim();
+  if (!word || /\s/.test(word) || !isContextValid()) return;
+  llmLookupWord(word).then((r) => {
+    if (!r || !r.ok || thState.tooltipTargetEl !== el) return;
+    if (r.phonetic) {
+      data.phonetic = r.phonetic;
+      data.llmPhonetic = true;
+    }
+    if (r.translation) {
+      data.llmTrans = true;
+      const okT = [r.translation].filter((s) => Boolean(s) && isBalancedParens(s));
+      data.translations = okT.length ? okT : [r.translation];
+      el.dataset.translations = data.translations.join('；');
+      if (thState.colors.sideAnnotation && thState.enabled) {
+        backfillSideAnnotation(word.toLowerCase(), data.translations);
+      }
+    }
+    updateHoverCard(el, data, rect, { pending: false });
+  }).catch(() => { /* 本地结果兜底 */ });
 }
 
 /**
@@ -421,8 +449,7 @@ export function onWordHover(e) {
     // NaN 防御：dataset.rank 为空或非数字串时置 null，避免 Number('NaN')=NaN
     rank: (el.dataset.rank && !isNaN(Number(el.dataset.rank))) ? Number(el.dataset.rank) : null,
     tags: el.dataset.tags ? el.dataset.tags.split(',').filter(Boolean) : [],
-    translations: el.dataset.translations ? el.dataset.translations.split('；') : [],
-    lemma: el.dataset.lemma || ''  // 词形还原原形（仅词形还原后命中时非空）
+    translations: el.dataset.translations ? el.dataset.translations.split('；') : []
   };
   const rect = el.getBoundingClientRect();
   // 停留延时：先登记待显、到期再上屏（e.__showNow = 点击路径，立即显示）
@@ -450,6 +477,7 @@ export function onWordHover(e) {
     // 翻译同一通道：hover 时优先读统一词典 IDB 译文（与侧栏/右键面板同一数据源），
     // 未命中才调 translate()。两者一致时 tooltip 与侧邻注释恒为同一译文。
     const showTranslation = (translations) => {
+      if (data.llmTrans) return;  // 第613次：LLM 已回填，不用本地/在线结果覆盖
       // 过滤括号不配对的截断残片
       const okT = translations.filter((s) => Boolean(s) && isBalancedParens(s));
       el.dataset.translations = okT.join('；');
@@ -466,13 +494,12 @@ export function onWordHover(e) {
     };
     const doTranslate = () => {
       translate(word, true).then((translated) => {
-        if (!translated) return;
+        if (!translated || data.llmTrans) return;  // 第613次：LLM 已回填则不覆盖
         // 更新缓存 + dataset，下次 hover 直接命中
         thState.wordCache.set(lower, {
           isWord: true,
           rank: data.rank,
           tags: data.tags,
-          lemma: data.lemma || null,
           translations: [translated]
         });
         showTranslation([translated]);

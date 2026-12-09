@@ -626,7 +626,7 @@ async function renderSubtitle(subtitle) {
   const annMode = _mode === 'detail' ? 'detail' : 'side';
 
   // 字幕显示与注释计算解耦：若 await getAnnotations 完才设 innerHTML/display:block，
-  //   注释计算被 lemma/翻译串行风暴拖住时（逐词 30s 叠加），纯字幕也被拖着分钟级
+  //   注释计算被翻译串行风暴拖住时（逐词 30s 叠加），纯字幕也被拖着分钟级
   //   不上屏。策略：缓存命中 → 直接渲染注释版；未命中 → 先以空注释渲染纯字幕
   //   立即上屏（buildXxx 对空数组天然降级为纯文本），注释异步算完后再补渲染。
   let anns = _annotationsCache.get(subtitle.text);

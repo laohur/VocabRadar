@@ -7,13 +7,12 @@
 //   - lookupWord 统一返回 pending=true（释义待异步获取），由调用方决定阻塞/非阻塞模式
 //   - getAnnotations 中"词典命中"和"表外"分支合并为统一的异步翻译流程
 
-import { lookup, lookupWithLemmatizer, getLearnLang, setQuietBatch, isLoaded, isMeaningLangWord } from './dictionary.js';
-// 第一百九十九次：hasCachedLemma 守卫已删除（自败守卫，见 getAnnotationsInner 内注释）
+import { lookup, getLearnLang, setQuietBatch, isLoaded, isMeaningLangWord } from './dictionary.js';
 import { extractWords } from './tokenizer.js';
 import { translate, getMeaningLang, targetScriptOk } from './translator.js';
 import { getWordsBatch, updateFields } from './word-db.js';
 // 反思（2026-08-16 第七十次）：词典层数据来源账本——getAnnotations 每次处理
-//   真实计数 文本字符/分词/去重单词 与 各属性(rank/lemma/tags/释义) 来自统一词典(IDB)
+//   真实计数 文本字符/分词/去重单词 与 各属性(rank/tags/释义) 来自统一词典(IDB)
 //   直读 还是 临时组装，供诊断悬浮窗展示（详见 dict-stats.js）。
 import { beginBatch, countChars, countTokens, countUnique, incField, incScalar, logBatch } from './dict-stats.js';
 // 反思（2026-08-16 第六十六次）：释义清洗——统一词典中可能缓存了早期未清洗的
@@ -26,11 +25,6 @@ import { isDiagLog } from './log-flag.js';
 import { t } from './i18n.js';
 // 第三百七十次（方案A）：诊断记录器——每句注释统计/单词翻译结果上报，诊断悬浮窗读取。
 import { reportLine, reportTranslate } from './ann-diag.js';
-
-// 已打印词形日志的词（2026-08-18 第七十三次）：词形日志仅第一次打印，
-//   避免 IDB 写回失败/页面刷新后"首次查询词形"反复刷屏。
-// 反思（2026-08-18 第七十四次）：本 Set 已移除——词形日志统一由 dictionary.js
-//   按用户三种情形（①首次查词典 ②词典外单词 ③词典缺属性组装）打印，此处不再重复。
 
 // === 词频范围上界（唯一属主，模块级） ===
 // 默认 Infinity = 不限制（仅用下界，兼容全部既有行为）；消费方启动/设置变更时
@@ -52,7 +46,7 @@ export function getRankMax() {
 // 反思（2026-10-30）：用户报"字幕 3 分钟之后只有文字、没有生词注释"。
 //   根因不是时间窗，而是两条通路叠加：
 //   ① later 轻注释（isFirst:false）此前只读 getWordsBatch 的 idbByWord 快照，
-//      而首现注释的 rank/lemma/translation 是 processWord 里异步写回 IDB 的；
+//      而首现注释的 rank/translation 是 processWord 里异步写回 IDB 的；
 //   ② 视频侧 ASR 缓存回放是"一次性同步 fire 上百句"，句 A 先同步占位 _seenWords，
 //      句 B 立即判为 seen 走 later 通路——此时 IDB 尚无记录 → laterNote 全部 skip，
 //      整句 0 注释，且被 _annotationsCache 永久缓存 → 3:01 之后的循环段落全是纯文本。
@@ -113,8 +107,7 @@ function _awaitFirstNote(entry) {
 // === My Words（用户生词/熟词表，唯一属主，模块级） ===
 // 优先级高于词频范围：熟词一律不标注；生词绕过词频上下界强制标注。
 //   消费方启动/设置变更时经 setMyWords 写入（storage.myWords = {new:[], known:[]}，
-//   词已小写化）。匹配规则：词形本身或词条原形（lemma）命中均算——
-//   用户标记的是查询窗里看到的词，其屈折形式（running/ran）按同一单词对待。
+//   词已小写化）。匹配规则：词形本身精确命中（第591次词形还原移除后不再按原形匹配）。
 let _newWords = new Set();
 let _knownWords = new Set();
 
@@ -125,11 +118,11 @@ export function setMyWords(newList, knownList) {
   return { new: _newWords.size, known: _knownWords.size };
 }
 
-/** My Words 命中判断（词形或原形）：known=熟词应跳过；fresh=生词应强制标注 */
-export function myWordsHit(word, lemma) {
+/** My Words 命中判断（词面精确）：known=熟词应跳过；fresh=生词应强制标注 */
+export function myWordsHit(word) {
   return {
-    known: _knownWords.has(word) || (!!lemma && _knownWords.has(lemma)),
-    fresh: _newWords.has(word) || (!!lemma && _newWords.has(lemma))
+    known: _knownWords.has(word),
+    fresh: _newWords.has(word)
   };
 }
 
@@ -138,9 +131,9 @@ export function myWordsHit(word, lemma) {
  * 这是文本提示与字幕提示共享的底层查词函数，杜绝两处重复代码导致行为不一致。
  *
  * 返回值：
- *   - 词典命中且超阈值：{isWord:true, rank, tags, lemma, translations:[], pending:true}
+ *   - 词典命中且超阈值：{isWord:true, rank, tags, translations:[], pending:true}
  *     （释义需调用方通过 translator.js 异步获取，translations 暂为空数组占位）
- *   - 表外单词（词典未命中）：{isWord:true, rank:null, tags:[], lemma:null, translations:[], pending:true}
+ *   - 表外单词（词典未命中）：{isWord:true, rank:null, tags:[], translations:[], pending:true}
  *     （与词典命中行为一致，rank=null 区分）
  *   - 词典命中但 rank<=阈值（高频词）：null
  *
@@ -150,23 +143,18 @@ export function myWordsHit(word, lemma) {
  *   - 故所有"待显示词"统一返回 pending:true，由调用方异步获取 translations
  *   - tags 仍来自 wordlists.jsonl（仅英文，2026-09-18 改 JSONL），与 rank 同步返回
  *
- * 反思（2026-08-02 修正）：传递 lemma 字段（词形还原原形）供浮层显示
- *   - 词典直接命中：lemma=null
- *   - 词形还原后命中（running→run）：lemma='run'
- *   - 表外词：lemma=null
- *
  * NaN 防御：entry.rank 非有限数字时视为表外（rank=null），避免 NaN 参与比较
  *
  * @param {string} word 小写单词
  * @param {number} threshold 词频阈值
- * @returns {{isWord:boolean,rank:number|null,tags:string[],lemma:string|null,translations:string[],pending:boolean}|null}
+ * @returns {{isWord:boolean,rank:number|null,tags:string[],translations:string[],pending:boolean}|null}
  */
 export function lookupWord(word, threshold = 0) {
   // My Words 过滤（优先级高于词频范围，2026-09-18）：熟词一律不标注
   if (_knownWords.has(word)) return null;
   const entry = lookup(word);
-  // 生词命中（词形或词条原形）→ 绕过词频上下界强制标注
-  const fresh = _newWords.has(word) || (entry && entry.lemma && _newWords.has(entry.lemma));
+  // 生词命中（词面精确）→ 绕过词频上下界强制标注
+  const fresh = _newWords.has(word);
   // 第581次（用户裁定"扫描生词的时候，剔除释义语言表"）：释义语言词表命中 →
   //   学习语言文本里的词若释义语言里也有，用户本就认识，不算生词。
   //   My Words 生词标记（fresh）优先放行；词表未就绪时放行（懒装载中）。
@@ -178,18 +166,16 @@ export function lookupWord(word, threshold = 0) {
       isWord: true,
       rank: entry.rank,
       tags: entry.tags || [],
-      lemma: entry.lemma || null,  // 词形还原原形（直接命中为 null，词形还原后命中为原形）
       translations: [],  // 反思（2026-08-02）：释义改由 translator 异步获取，暂返回空数组
       pending: true      // 标记释义待异步获取
     };
   }
-  // 表外单词（wordfreq 无记录，或词形还原后仍未命中）
+  // 表外单词（wordfreq 无记录）
   if (!entry) {
     return {
       isWord: true,
       rank: null,
       tags: [],
-      lemma: null,
       translations: [],
       pending: true
     };
@@ -306,11 +292,11 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
   //   只有词典之外的词才重新构建（词频/词形/翻译），还遗漏了注音"。
   //   根因：旧版 lookupWord 只查内存 Maps（wordfreq/wordlists），翻译只查 word-cache
   //   （chrome.storage.local 分桶），均未走 word-db（IndexedDB 统一词典）：
-  //   每次刷新页面都重新解压 wordfreq、重新词形还原、重新组装 rank/lemma/tags，
+  //   每次刷新页面都重新解压 wordfreq、重新组装 rank/tags，
   //   phonetic 也不进统一词典。
   //   修正：getAnnotations 主路径改为从统一词典 IDB 批量读取完整记录
-  //   （rank/lemma/tags/translation/phonetic），命中直接用、不再重建；
-  //   仅词典之外的词才从 Maps 组装 rank/lemma/tags 并写回 IDB；
+  //   （rank/tags/translation/phonetic），命中直接用、不再重建；
+  //   仅词典之外的词才从 Maps 组装 rank/tags 并写回 IDB；
   //   翻译命中 IDB（translationLang 匹配）则不再调 translate。
   //   word-db 放在 SW 层（扩展源 IDB），跨页面/跨网站共享（详见 word-db.js）。
   let idbRecords = [];
@@ -327,7 +313,7 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
   //   每词构造诊断字符串（模板串+push 在热路径上纯属浪费），零开销直通。
   const diagOn = isDiagLog();
   const _diag = [];
-  // 第369次（方案A层2）：词级并行——旧版逐词串行 await（lookupWithLemmatizer/
+  // 第369次（方案A层2）：词级并行——旧版逐词串行 await（lookup/
   //   updateFields/translate），一个词慢全句慢，N 个生词 N 倍叠加（首词 30s 时
   //   其余词排队等）；渲染端 collectAnnotateMatches（371次前名 collectEdgeMatches）
   //   按词正则匹配+位置排序，与 anns 数组顺序无关，可安全并行。改法：①同步段先做 seen 占位+批内去重（零 await，
@@ -352,9 +338,8 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
     const rec = idbByWord.get(word);
     if (!rec) return skip();
     const rank = (rec.rank === undefined || rec.rank === null) ? null : rec.rank;
-    const lemma = (typeof rec.lemma === 'string' && rec.lemma) ? rec.lemma : word;
     const tags = Array.isArray(rec.tags) ? rec.tags : [];
-    const _mw = myWordsHit(word, lemma);
+    const _mw = myWordsHit(word);
     if (_mw.known) return skip();
     // 第581次：释义语言词表剔除（My Words 生词标记优先；词表未就绪时放行）
     if (!_mw.fresh && isMeaningLangWord(word)) return skip();
@@ -369,7 +354,7 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
       if (cleanTrans && isSameForm(word, cleanTrans)) return skip();
       if (cleanTrans) translations = [cleanTrans];
     }
-    annotations.push({ word, lemma, tags, translations, rank, pending: false, isFirst: false });
+    annotations.push({ word, tags, translations, rank, pending: false, isFirst: false });
     if (diagOn) _diag.push(`${word}:later`);
     return false;
   };
@@ -379,7 +364,6 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
   const laterFromFirst = (word, ann) => {
     annotations.push({
       word,
-      lemma: (typeof ann.lemma === 'string' && ann.lemma) ? ann.lemma : word,
       tags: Array.isArray(ann.tags) ? ann.tags : [],
       translations: Array.isArray(ann.translations) ? ann.translations.slice() : [],
       rank: (ann.rank === undefined) ? null : ann.rank,
@@ -439,7 +423,7 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
     // 反思（2026-08-30 第一百八十二次）：用户报障「视频侧栏的句子…生词重复高亮注释」。
     //   根因是本函数对 seen 的用法是 check-then-act（TOCTOU）：上一行做 has() 检查，
     //   而 seen.add() 原先分散在下方三个 push 分支里，两者之间横跨
-    //   getWordsBatch / lookupWithLemmatizer / updateFields / translate 四个 await。
+    //   getWordsBatch / lookup / updateFields / translate 四个 await。
     //   vs/subtitle-renderer.js#renderSubtitlePanel 对所有字幕槽同步 fire
     //   collectAnnotationsForSlot（不 await），N 个并发调用共享同一个 _seenWords Set：
     //   句 A 还卡在 await 时句 B 已通过 has() 检查 → 同一个词被多个句子同时收录 → 跨句重复注释。
@@ -457,48 +441,31 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
       if (!batchUnique.has(word)) { batchUnique.add(word); countUnique(stats, 1); }
     }
 
-    // 1. rank/lemma/tags：IDB 有则直接用（词典内单词不重建）；否则 Maps 组装并写回
-    // 反思（2026-08-16 第六十九次）：完备性 = 词典记录已带词形字段（lemma 为字符串）。
-    //   旧版把 lemma===null（基础形词典词，如 the/run，原词即原形）判为不完备，每次刷新
-    //   页面都重新词形还原、逐个组装词形。现首次遇到某词即写回 lemma 字段（变形词存原形、
-    //   基础形存小写原词；显示守卫 lemma!==word 不会误显示"原形"行），之后刷新直接读词典字段。
+    // 1. rank/tags：IDB 有则直接用（词典内单词不重建）；否则 Maps 组装并写回
     const rec = idbByWord.get(word);
     let rank = null;
-    let lemma = null;
     let tags = [];
-    if (rec && rec.rank !== undefined && typeof rec.lemma === 'string' && rec.tags !== undefined) {
-      // 统一词典(IDB)直读命中：三个属性都来自词典
+    if (rec && rec.rank !== undefined && rec.tags !== undefined) {
+      // 统一词典(IDB)直读命中：属性都来自词典
       rank = rec.rank;
-      lemma = rec.lemma;
       tags = rec.tags || [];
       incField(stats, 'rank', 'dict');
-      incField(stats, 'lemma', 'dict');
       incField(stats, 'tags', 'dict');
     } else {
-      // 仅首次遇到的单词（IDB 未命中/无词形字段）才组装一次，结果写回词典供后续直读
-      let mapResult = lookup(word);
-      // 反思（2026-08-15 第六十四次）：统一词典按需--词形未缓存且 IDB 无记录时，
-      //   查词 miss 可能是"变形词未还原"（如 ran/children），按需补词形后重查一次。
-      // 第一百九十九次：去掉 `!hasCachedLemma(word, lang)` 守卫（自败守卫：缓存暖
-      //   ≠ 词条 lemma 正确；lemmatizeOne 自带逐词缓存，重复调用零开销）。
-      if (!mapResult || (mapResult.lemma === null && mapResult.rank !== null)) {
-        mapResult = await lookupWithLemmatizer(word) || mapResult;
-      }
-      // 组装账：无论词频表命中/词形还原/纯表外，rank/lemma/tags 都属"临时组装"来源
+      // 仅首次遇到的单词（IDB 未命中）才组装一次，结果写回词典供后续直读
+      const mapResult = lookup(word);
       rank = mapResult ? mapResult.rank : null;
-      lemma = (mapResult && mapResult.lemma) ? mapResult.lemma : word;
       tags = mapResult ? mapResult.tags : [];
       incField(stats, 'rank', 'asm');
-      incField(stats, 'lemma', 'asm');
       incField(stats, 'tags', 'asm');
       // 组装结果写回统一词典：之后刷新/换站直接读词典字段，不再逐词组装
       // 第三百六十六次（YouTube 侧栏字幕无注释·层2）：冷装载期 lookup 全 null，组装结果
-      //   全是 rank:null/lemma:原词 的坏数据——写回 IDB 后上方完备性判据放行（rank:null
-      //   !==undefined、lemma 是字符串、tags 是数组），后续每次查询（含词典就绪后重查）
+      //   全是 rank:null 的坏数据——写回 IDB 后上方完备性判据放行（rank:null
+      //   !==undefined、tags 是数组），后续每次查询（含词典就绪后重查）
       //   都直读坏记录 → 永远表外且刷新不恢复。与第247次"不登记 seen"同哲学：冷装载期
       //   查询结果不可信，不持久化。词典就绪后的组装（真表外词 rank:null）仍正常写回。
       if (isLoaded()) {
-        try { await updateFields(lang, word, { rank, lemma, tags }); } catch (e) { /* 写回失败不阻塞 */ }
+        try { await updateFields(lang, word, { rank, tags }); } catch (e) { /* 写回失败不阻塞 */ }
       }
     }
     // 第369次（诊断条目局部化）：并行下 _diag.length-1 可能指向其他词刚 push 的条目，
@@ -508,7 +475,7 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
     // 2. My Words + 阈值范围过滤（2026-09-18）：My Words 优先级高于词频范围——
     //    熟词一律跳过；生词（词形或原形命中）绕过词频上下界强制标注。
     //    跳过账复用 highFreq 通道（诊断串区分真实原因），不新增统计键。
-    const _mw = myWordsHit(word, lemma);
+    const _mw = myWordsHit(word);
     if (_mw.known) {
       incScalar(stats, 'highFreq');
       if (diagIdx >= 0) _diag[diagIdx] += ':熟词跳过';
@@ -555,7 +522,6 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
         incField(stats, 'trans', 'dict');
         annotations.push({
           word,
-          lemma,          // 词形还原原形（2026-08-14 第五十四次：透传给词汇表展示"词形"）
           tags,
           translations: [cleanTrans],
           rank,
@@ -572,7 +538,6 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
       // 非阻塞模式：先返回占位，异步翻译完成后回填
       const ann = {
         word,
-        lemma,          // 词形还原原形（2026-08-14 第五十四次）
         tags,
         translations: [],
         rank,
@@ -621,7 +586,6 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
       }
       annotations.push({
         word,
-        lemma,          // 词形还原原形（2026-08-14 第五十四次）
         tags,
         translations: translated ? [translated] : [],
         rank
@@ -635,7 +599,7 @@ async function getAnnotationsInner(text, rankThreshold = 0, seen = new Set(), on
   await Promise.all(pendingWords.map(processWord));
 
   // 2026-10-30：结算"首现处理中"的重复词——等首现结论（含异步译文）落地后再产轻注释。
-  //   这一步必须在 pendingWords 之后：首现词的 rank/lemma/译文要等 processWord/translate 完成。
+  //   这一步必须在 pendingWords 之后：首现词的 rank/译文要等 processWord/translate 完成。
   //   超时（首现翻译卡住）回退 IDB 读，避免整句注释被一个慢词拖死。
   if (_laterDeferred.length) {
     await Promise.all(_laterDeferred.map(async (item) => {

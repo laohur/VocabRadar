@@ -1,6 +1,6 @@
 // ============================================================
 // 文件职责：SW 词典投影内存缓存（src/lib/word-db/projection-cache.js）
-// lang -> {built, ranks, tags, lemmas, ranksCount, expected} 会话级缓存，
+// lang -> {built, ranks, tags, ranksCount, expected} 会话级缓存，
 //   消除"每页加载都整表扫描投影（~0.9s）"的浪费；bulkWrite/CLEAR 时失效。
 // 拆分铁律（跨模块共享状态）：导出唯一 Map 实例 _projCache，绝不复制两份；
 //   sw-channel.js 的 handleWordDbMessage（WORD_DB_GET_LANG_PROJ 读缓存、

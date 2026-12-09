@@ -23,26 +23,29 @@ BIN_DIR = os.path.join(BASE_DIR, "bin")
 _INFER_SUFFIX = "。推理方式：llama-server（llama.cpp）子进程，GPU 后端随安装 binaries.gpu（auto→Vulkan）"
 _INFER_SUFFIX_EN = ". Inference: llama-server (llama.cpp) subprocess; GPU backend fixed at install via binaries.gpu (auto→Vulkan)"
 
-# 翻译特化卡片（腾讯混元 Hy-MT2-1.8B）：翻译 LLM（translate_llm.cards）默认卡。
-# 2026-10-V1 基准实测（同机同 backend 自装 Vulkan llama-server）：13 句 3.0s 快于
-# Index-Translate-2B 的 3.6s，术语/专名全对且 Q4=Q8 无量化损失。纯文本
-# （--no-mmproj）：翻译用不到投影，省内存。translate_prompt=翻译提示词模板
-# （占位符 {dst}/{text}）：bench 口径对齐腾讯官方 translate.py 模板措辞，与
-# 其他家模板不同，core/translate.py 按当前生效卡选用，无模板回落通用模板。
-# ModelScope 仓库页未暴露该文件（resolve 404），第三级直链兜底改走 hf-mirror
-# （已验证 200；第二级 MODEL_ENDPOINT 镜像重定向本就覆盖 hf-mirror，此处仅
-# 直链双保险）。
+# 翻译特化卡片（腾讯混元 Hy-MT3-1.8B）：翻译 LLM（translate_llm.cards）默认卡。
+# 2026-11-24 第三代开源，同体量迭代 Hy-MT2-1.8B（2026-10-V1 基准主选，随三代
+# 上位而移除，旧指针经 _migrate_translate 归一到本卡）。官方报告：误译 -43%、
+# 漏译/增译 -74%、指令遵循错误 -40%，语言 38→102 语（新增希腊/罗马尼亚/
+# 匈牙利/瑞典语等 64 语），1.8B 档已超讯飞/微软/Qwen-MT-Flash 商用 API。
+# 纯文本（--no-mmproj）：翻译用不到投影，省内存。translate_prompt=翻译提示词
+# 模板（占位符 {dst}/{text}）：三代默认模板与二代措辞逐字一致（bench 口径
+# 对齐腾讯官方 translate.py 模板措辞），与其他家模板不同，core/translate.py
+# 按当前生效卡选用，无模板回落通用模板。ModelScope 仓库页未暴露该文件
+# （resolve 404），第三级直链兜底改走 hf-mirror（已验证 200，Q4_K_M 文件
+# 1,348,432,160 字节；第二级 MODEL_ENDPOINT 镜像重定向本就覆盖 hf-mirror，
+# 此处仅直链双保险）。
 # -ngl 99（2026-10-10 翻译速度评测，通用技术）：显式全层 GPU 卸载——不写则依赖
 # 构建默认，老版 llama-server 默认 ngl=0 会静默全 CPU（Hy-MT2 CPU 仅 23 源词/s
 # vs GPU 105）；无 GPU 机器仅告警回落 CPU，安全。同评测：无 GPU 用户机建议切
 # LMT 卡（CPU 快 2.3x）；逐行请求即最优，勿做多行合并（LMT 完整性崩）。
-_HY_MT2_CARD = {
-    "name": "tencent/Hy-MT2-1.8B-GGUF:Q4_K_M",
-    "desc": "翻译特化模型（腾讯混元 Hy-MT2-1.8B；基准实测最优，术语/专名更稳；官方支持 33 语互译（含中英日韩等），纯文本，禁用视觉）原始卡：https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF" + _INFER_SUFFIX,
-    "desc_en": "translation-specialized (tencent Hy-MT2-1.8B; best in benchmarks with steadier terminology; official 33-language coverage incl. zh/en/ja/ko; text-only, vision disabled) original card: https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF" + _INFER_SUFFIX_EN,
-    "hf_repo": "tencent/Hy-MT2-1.8B-GGUF",
-    "fallback_url": "https://hf-mirror.com/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf",
-    "command": "llama-server -hf tencent/Hy-MT2-1.8B-GGUF:Q4_K_M --no-mmproj --jinja --host 127.0.0.1 --port 7789 -c 16384 -ngl 99",
+_HY_MT3_CARD = {
+    "name": "tencent/Hy-MT3-1.8B-GGUF:Q4_K_M",
+    "desc": "翻译特化模型（腾讯混元 Hy-MT3-1.8B；官方 102 语互译（含中英日韩等），误译/漏译较二代大幅减少，术语/专名更稳；纯文本，禁用视觉）原始卡：https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF" + _INFER_SUFFIX,
+    "desc_en": "translation-specialized (tencent Hy-MT3-1.8B; official 102-language coverage incl. zh/en/ja/ko, far fewer mistranslations/omissions than gen-2, steadier terminology; text-only, vision disabled) original card: https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF" + _INFER_SUFFIX_EN,
+    "hf_repo": "tencent/Hy-MT3-1.8B-GGUF",
+    "fallback_url": "https://hf-mirror.com/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf",
+    "command": "llama-server -hf tencent/Hy-MT3-1.8B-GGUF:Q4_K_M --no-mmproj --jinja --host 127.0.0.1 --port 7789 -c 16384 -ngl 99",
     "translate_prompt": "将以下文本翻译为 `{dst}`，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}",
     "sampling": {
         "temperature": 0,
@@ -55,14 +58,14 @@ _HY_MT2_CARD = {
 # 翻译 LLM 备选轻量卡。NiuTrans 官方权重 Apache-2.0，60 语 234 方向中英枢纽；
 # 2026-10-V1 基准 §5.2b：作为进程内 NLLB-600M 的平替是全面升级（Apache vs
 # CC-BY-NC、同 CPU 路径快一倍、不漏译不乱码），但术语句中英混杂，质量档请选
-# Hy-MT2。translate_prompt=NiuTrans 官方英文三行式提示词（README Quickstart），
+# Hy-MT3。translate_prompt=NiuTrans 官方英文三行式提示词（README Quickstart），
 # 必须配英语言名占位符 {src_en}/{dst_en}——官方模板被换成中文指令会假崩坏
 # （zh2en 输出中文，lab 翻译调研 §5 事故）。.ModelScope 无此仓库，直链兜底走
 # hf-mirror（已验证 200，484,220,000 字节与本地 bench 文件一致）。
 _LMT60_CARD = {
     "name": "mradermacher/LMT-60-0.6B-GGUF:Q4_K_M",
-    "desc": "轻量翻译模型（NiuTrans LMT-60-0.6B 社区量化，60 语中英枢纽；质量弱于 Hy-MT2，术语句中英混杂，胜在小快省）原始卡：https://huggingface.co/NiuTrans/LMT-60-0.6B" + _INFER_SUFFIX,
-    "desc_en": "lightweight translation model (NiuTrans LMT-60-0.6B community quant, 60 languages zh-en hub; weaker than Hy-MT2 on terminology, but small & fast) original card: https://huggingface.co/NiuTrans/LMT-60-0.6B" + _INFER_SUFFIX_EN,
+    "desc": "轻量翻译模型（NiuTrans LMT-60-0.6B 社区量化，60 语中英枢纽；质量弱于 Hy-MT3，术语句中英混杂，胜在小快省）原始卡：https://huggingface.co/NiuTrans/LMT-60-0.6B" + _INFER_SUFFIX,
+    "desc_en": "lightweight translation model (NiuTrans LMT-60-0.6B community quant, 60 languages zh-en hub; weaker than Hy-MT3 on terminology, but small & fast) original card: https://huggingface.co/NiuTrans/LMT-60-0.6B" + _INFER_SUFFIX_EN,
     "hf_repo": "mradermacher/LMT-60-0.6B-GGUF",
     "fallback_url": "https://hf-mirror.com/mradermacher/LMT-60-0.6B-GGUF/resolve/main/LMT-60-0.6B.Q4_K_M.gguf",
     "command": "llama-server -hf mradermacher/LMT-60-0.6B-GGUF:Q4_K_M --no-mmproj --jinja --host 127.0.0.1 --port 7789 -c 8192 -ngl 99",
@@ -77,7 +80,7 @@ _LMT60_CARD = {
 # 翻译特化卡片（NiuTrans LMT-60-1.7B，mradermacher 社区 Q4_K_M 量化，约 1.4GB）：
 # 与 0.6B 同套同语清单（60 语 234 方向中英枢纽——高资源 13 语 ar/en/es/de/fr/it/
 # ja/nl/pl/pt/ru/tr/zh，中资源 18 语含韩/越/泰/印，低资源 29 语含粤/藏/蒙），
-# Qwen3-1.7B 底座，Apache-2.0；体积/速度/质量介于 Hy-MT2-1.8B 与 LMT-60-0.6B
+# Qwen3-1.7B 底座，Apache-2.0；体积/速度/质量介于 Hy-MT3-1.8B 与 LMT-60-0.6B
 # 之间（同套逐级放大，未单独跑基准）。translate_prompt 与 0.6B 完全一致
 # （NiuTrans 官方英文三行式为 LMT-60 全系共用模板，README Quickstart），必须
 # 配英语言名占位符 {src_en}/{dst_en}（原因见上方 0.6B 卡注记）。.ModelScope
@@ -85,8 +88,8 @@ _LMT60_CARD = {
 # LMT-60-1.7B.Q4_K_M.gguf）。
 _LMT60_17B_CARD = {
     "name": "mradermacher/LMT-60-1.7B-GGUF:Q4_K_M",
-    "desc": "中量翻译模型（NiuTrans LMT-60-1.7B 社区量化，60 语 234 方向中英枢纽；体积/速度/质量介于 Hy-MT2 与 LMT-60-0.6B 之间）原始卡：https://huggingface.co/NiuTrans/LMT-60-1.7B" + _INFER_SUFFIX,
-    "desc_en": "mid-size translation model (NiuTrans LMT-60-1.7B community quant, 60 languages / 234 directions, zh-en hub; sits between Hy-MT2 and LMT-60-0.6B in size/speed) original card: https://huggingface.co/NiuTrans/LMT-60-1.7B" + _INFER_SUFFIX_EN,
+    "desc": "中量翻译模型（NiuTrans LMT-60-1.7B 社区量化，60 语 234 方向中英枢纽；体积/速度/质量介于 Hy-MT3 与 LMT-60-0.6B 之间）原始卡：https://huggingface.co/NiuTrans/LMT-60-1.7B" + _INFER_SUFFIX,
+    "desc_en": "mid-size translation model (NiuTrans LMT-60-1.7B community quant, 60 languages / 234 directions, zh-en hub; sits between Hy-MT3 and LMT-60-0.6B in size/speed) original card: https://huggingface.co/NiuTrans/LMT-60-1.7B" + _INFER_SUFFIX_EN,
     "hf_repo": "mradermacher/LMT-60-1.7B-GGUF",
     "fallback_url": "https://hf-mirror.com/mradermacher/LMT-60-1.7B-GGUF/resolve/main/LMT-60-1.7B.Q4_K_M.gguf",
     "command": "llama-server -hf mradermacher/LMT-60-1.7B-GGUF:Q4_K_M --no-mmproj --jinja --host 127.0.0.1 --port 7789 -c 8192 -ngl 99",
@@ -345,15 +348,15 @@ DEFAULTS = {
     },
     "ocr": {"engine": "rapidocr", "mode": "on-demand", "stopped": False},  # engine: llm | rapidocr；mode 仅 rapidocr 生效（llm 归 llm 段管）；stopped 默认随用随拉（20261101 裁定）
     # 翻译模型选择（值 = translate_llm.cards 卡片名，全部走翻译专用 llama-server
-    # 实例）：默认 = Hy-MT2-1.8B 卡（2026-10-V1 基准决策④）；备选 LMT-60-1.7B
-    # （中量档）与 LMT-60-0.6B（NLLB 平替轻量卡）。进程内 NLLB 快路径与
-    # Index-Translate-2B 卡已移除
+    # 实例）：默认 = Hy-MT3-1.8B 卡（2026-11-24 三代开源，迭代 2026-10-V1 基准
+    # 决策④的 Hy-MT2-1.8B）；备选 LMT-60-1.7B（中量档）与 LMT-60-0.6B（NLLB
+    # 平替轻量卡）。进程内 NLLB 快路径与 Index-Translate-2B 卡已移除
     # （基准实测 NLLB 专名漏译/乱码 + CC-BY-NC 商用风险；Index 术语译坏）——
-    # 旧值经 _migrate_translate 内存归一，不悬空。首请求可能触发 llama-server
-    # 冷启动/下载。管理页翻译段下拉按模型名展示。
-    "translate": {"model": _HY_MT2_CARD["name"], "mode": "on-demand", "stopped": False, "idle_timeout": 600},
+    # 旧值（含 Hy-MT2 旧卡名）经 _migrate_translate 内存归一，不悬空。首请求
+    # 可能触发 llama-server 冷启动/下载。管理页翻译段下拉按模型名展示。
+    "translate": {"model": _HY_MT3_CARD["name"], "mode": "on-demand", "stopped": False, "idle_timeout": 600},
     # 翻译 LLM 引擎（llama-server 实例）：与对话 LLM（llm 段，7788）分开启停、
-    # 分开选卡，默认卡（首卡）= Hy-MT2-1.8B，备选 = LMT-60-1.7B（中量档）、
+    # 分开选卡，默认卡（首卡）= Hy-MT3-1.8B，备选 = LMT-60-1.7B（中量档）、
     # LMT-60-0.6B（轻量档）。对话/OCR 归 llm 段管，翻译 llm 归本段管，互不牵连。
     # 默认随用随拉同 llm 段口径（20261101 裁定）。
     "translate_llm": {
@@ -363,9 +366,9 @@ DEFAULTS = {
         "parallel": DEFAULT_SLOTS,  # llama-server 并行槽位（-np），同 llm 段
         "mode": "on-demand",
         "idle_timeout": 600,
-        "model": "",             # 空 = 用首卡（内置 Hy-MT2-1.8B，LMT-60 两档备选）
+        "model": "",             # 空 = 用首卡（内置 Hy-MT3-1.8B，LMT-60 两档备选）
         "stopped": False,
-        "cards": [_HY_MT2_CARD, _LMT60_17B_CARD, _LMT60_CARD],
+        "cards": [_HY_MT3_CARD, _LMT60_17B_CARD, _LMT60_CARD],
     },
     # cookiefile：Netscape 格式 cookie.txt 路径——仅登录墙内容需要（YouTube 年龄
     # 限制/机器人墙、B 站大会员清晰度等）；务必小号导出（主号自动化下载有风控
@@ -434,34 +437,66 @@ def _migrate_asr(cfg):
 
 
 def _migrate_translate(cfg):
-    """translate 旧值归一（内存视图，不回写磁盘——用户下次保存自然落新键）。
+    """translate 旧值归一 + translate_llm 内置卡按名同步（内存视图，不回写
+    磁盘——用户下次保存自然落新键）。
 
-    两类历史残留：
+    三类历史残留：
     - engine（已废止的引擎抽象键）→ model（模型名）：曾用 engine: "nllb"|"llm"
       表达引擎路由，用户裁定列表元素应为模型名。只看用户层原始磁盘配置
       （合并视图已被 DEFAULTS 填满，无法区分"用户已设新键"），旧键存在且
       用户层未设新键才迁移。
     - model 指向已移除的模型（进程内 NLLB 快路径废除、Index-Translate-2B 卡
-      随 Hy-MT2 上位而删除）→ 映射到现役等价卡，防下拉/路由悬空：
-      "nllb"→LMT-60-0.6B（基准 §5.2b 实测平替）、Index 卡名→Hy-MT2（主选）。"""
+      随 Hy-MT2 上位而删除、Hy-MT2 卡随 Hy-MT3 上位而删除）→ 映射到现役
+      等价卡，防下拉/路由悬空："nllb"→LMT-60-0.6B（基准 §5.2b 实测平替）、
+      Index 卡名/Hy-MT2 卡名→Hy-MT3（主选）。
+    - translate_llm 内置卡按名同步（同 _migrate_asr 口径）：卡片 CRUD 落盘
+      整表回声，deep_merge 对 list 整体替换，config.py 换代内置卡（Hy-MT2→
+      Hy-MT3）传不到存量配置——磁盘在役内置卡条目用 DEFAULTS 现值替换；
+      已退役的 Hy-MT2 条目原地换代为 Hy-MT3 现值（直接剔除会让列表缺默认卡、
+      迁移后指针悬空），换代重名去重，用户自定义卡不动、顺序保持。"""
     disk = _read_disk().get("translate")
-    if not isinstance(disk, dict):
-        return
-    legacy = disk.get("engine")
+    legacy = disk.get("engine") if isinstance(disk, dict) else None
     if legacy is not None and not disk.get("model"):
         if legacy == "llm":
             cards = [c for c in (cfg.get("translate_llm", {}).get("cards") or [])
                      if isinstance(c, dict) and c.get("name")]
-            cfg["translate"]["model"] = cards[0]["name"] if cards else _HY_MT2_CARD["name"]
+            cfg["translate"]["model"] = cards[0]["name"] if cards else _HY_MT3_CARD["name"]
         else:
             cfg["translate"]["model"] = _LMT60_CARD["name"]
     remap = {
         "nllb": _LMT60_CARD["name"],
-        "indexteam/index-translate-2b-gguf:q4_k_m": _HY_MT2_CARD["name"],
+        "indexteam/index-translate-2b-gguf:q4_k_m": _HY_MT3_CARD["name"],
+        "tencent/hy-mt2-1.8b-gguf:q4_k_m": _HY_MT3_CARD["name"],
     }
     val = (cfg.get("translate", {}).get("model") or "").strip().lower()
     if val in remap:
         cfg["translate"]["model"] = remap[val]
+    # 实例指针 translate_llm.model 与路由段同存卡名（管理页联动写入），同批换代
+    ival = (cfg.get("translate_llm", {}).get("model") or "").strip().lower()
+    if ival in remap:
+        cfg["translate_llm"]["model"] = remap[ival]
+    # translate_llm 内置卡同步（builtin 名集合取自 DEFAULTS 现值）
+    builtin = {c["name"]: c for c in DEFAULTS["translate_llm"]["cards"]}
+    retired = {"tencent/hy-mt2-1.8b-gguf:q4_k_m": _HY_MT3_CARD["name"]}
+    tcards = (cfg.get("translate_llm") or {}).get("cards")
+    if isinstance(tcards, list):
+        out, seen = [], set()
+        for c in tcards:
+            if not isinstance(c, dict) or not c.get("name"):
+                continue
+            name = str(c["name"])
+            low = name.lower()
+            if low in retired:
+                card = copy.deepcopy(builtin[retired[low]])  # 退役卡换代现值
+            elif name in builtin:
+                card = copy.deepcopy(builtin[name])          # 在役卡回声换现值
+            else:
+                card = c                                     # 自定义卡不动
+            if card["name"] in seen:
+                continue                                     # 换代重名去重
+            seen.add(card["name"])
+            out.append(card)
+        cfg["translate_llm"]["cards"] = out
 
 
 def save(cfg):

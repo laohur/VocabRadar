@@ -164,6 +164,34 @@ export const CHAT_SIDEBAR_PROMPT = CHAT_TEXT_SIDEBAR_PROMPT;
 //   约束句式防 LLM 输出解释/引号等冗余内容。
 export const LLM_TRANSLATE_PROMPT = 'Translate "{text}" into {lang}. Output only the translation: no explanations, no quotes.';
 
+// 第613次：主动查询（悬浮/点击/右键/侧栏查询）的结构化词典提示词。
+// 参考同类产品（LobeChat English Words Helper、chatGPTBox 词典模式、常见「GPT 词典」
+// 提示词）的共性：音标 + 词性 + 精简释义、语境义优先、多音/多义按常用度列前几条；
+// 区别是输出严格 JSON，便于卡片直接拆音标行与释义行，且明确 IPA 口径（英语 r=ɹ，
+// 不用常见词典的宽式 r），与 VocabPhoneticMap 数据集一致。
+// 占位：{text}=单词、{lang}=学习语言名、{meaning}=释义语言名、{context}=可选上下文。
+// 三级取数：config.json llmLookupPrompt ＞ storage llmLookupPrompt ＞ 本常量。
+export const LLM_LOOKUP_PROMPT = [
+  'You are a concise bilingual dictionary for a vocabulary-learning browser extension.',
+  'Word: "{text}"',
+  'Learning language: {lang}',
+  'Explain in: {meaning}',
+  '',
+  'Output exactly ONE JSON object, no markdown, no code fences:',
+  '{"phonetic":"...","senses":[{"pos":"n.","meaning":"..."},{"pos":"v.","meaning":"..."}]}',
+  '',
+  'Rules:',
+  '1. phonetic: strict IPA without surrounding slashes. English r is ɹ (not r); r-colored vowels are ɚ/ɝ. Chinese: pinyin with tone marks. Japanese: katakana. Korean: romanization. If the word has several common pronunciations, list up to 3 joined by " / ", most common first.',
+  '2. senses: at most 3 common senses, each meaning concise (about 12 Chinese characters or the equivalent in {meaning}) and prefixed with a standard part-of-speech abbreviation. No examples, etymology, synonyms, or extra text.',
+  '3. If context is provided, put the sense used in the context first, but still list the other common senses.',
+  '4. If the input is not a single word, return {"phonetic":"","senses":[]}.',
+  'Context (may be empty): {context}'
+].join('\n');
+
+// 结构化词典请求的 system 位：只负责压住"别解释、别加 markdown"，具体契约在用户提示词。
+export const LLM_LOOKUP_SYSTEM = 'You are a dictionary API inside a browser extension. '
+  + 'Reply with exactly one JSON object and nothing else. Do not add explanations, markdown, or code fences.';
+
 /**
  * 按 id 取预置来源；未知 id 回退到默认来源（避免 storage 残留旧 id 导致取不到）
  * @param {string} id 来源 id

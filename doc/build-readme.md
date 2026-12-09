@@ -23,10 +23,8 @@ Run from the root of this repository:
 
 ```text
 cd scripts
-npm install      # installs esbuild, terser, phonemize, kuroshiro,
-                 # kuroshiro-analyzer-kuromoji, pinyin-pro, koroman,
-                 # @piper-plus/g2p, path-browserify, adm-zip, jimp,
-                 # msgpack-lite (see scripts/package.json)
+npm install      # installs the build toolchain (esbuild, terser, adm-zip, …)
+                 # see scripts/package.json
 cd ..
 node scripts/build.mjs            # default --mode auto, see the table below
 ```
@@ -51,9 +49,9 @@ It is shipped only for completeness.
 
 ## 3. Processing disclosure (per AMO source-code policy)
 
-`scripts/build.mjs` performs the following steps, in order. Steps 1–4 are
-shared by every `--mode`; step 5 is the only mode-dependent difference, and
-step 6 packages the result.
+`scripts/build.mjs` performs the following steps, in order. Steps 1–3 are
+shared by every `--mode`; step 4 is the only mode-dependent difference, and
+step 5 packages the result.
 
 1. **Copy** `manifest.json`, `_locales/` and `src/` verbatim into `dist/`.
 2. **Comment stripping on first-party JS / HTML / CSS** (`stripComments`,
@@ -79,15 +77,7 @@ step 6 packages the result.
    single-file outputs of the same names inside `dist/src/`. This is a
    concatenate-several-files-into-one step. esbuild is imported from
    `scripts/node_modules/` (installed by `npm install`).
-4. **phonemize pre-build**: `build.mjs` runs `node scripts/build-phonemize.mjs`,
-   which uses esbuild to bundle the third-party npm packages `phonemize`,
-   `kuroshiro`, `kuroshiro-analyzer-kuromoji`, `kuromoji`, `pinyin-pro`,
-   `koroman` and `@piper-plus/g2p` into one prebuilt ESM file per language
-   under `src/lib/vendor/phonemize/` (`core.mjs` + `phonemize-*.mjs`).
-   These generated files are **included in the submission archives** so the
-   extension can be reviewed without running Node at all; the readable esbuild
-   inputs live in `scripts/phonemize-src/*.mjs`.
-5. **Compression pass** (`--mode obfuscate` and `--mode compress` — the submitted
+4. **Compression pass** (`--mode obfuscate` and `--mode compress` — the submitted
    `*-upload.zip` archives go through this; the mode name is historical):
    after the esbuild bundling, every first-party `.js` outside
    `src/lib/vendor/` and `src/data/` is rewritten once more with the terser
@@ -100,28 +90,28 @@ step 6 packages the result.
    and data files are never rewritten. (`--mode compress` is the same pass
    under a different name; `--mode pure` skips this step entirely, leaving
    the §3.2 comment-stripped output as-is.)
-6. **Zip** each `dist` directory into the upload archives (see the §2 table).
+5. **Zip** each `dist` directory into the upload archives (see the §2 table).
 
 ## 4. Third-party open-source libraries (included as-is, not our code)
 
 `src/lib/vendor/` contains third-party libraries used at runtime. They are
 excluded from comment stripping and are not modified by the build:
-msgpack-lite, Readability, defuddle, md5, the youtubei.js bundle,
-diverse-lemmas, and the phonemize language packs described in §3.4.
+msgpack-lite, Readability, defuddle, md5, and the youtubei.js bundle.
 
 (`unpdf`/PDF.js, `mammoth` (DOCX) and `@xenova/transformers` were removed in
 v0.5.0: PDF/DOCX parsing and the transformers summarisation fallback are no
 longer shipped, so the package no longer contains any `eval`/`Function`
-constructor use.)
+constructor use. The bundled G2P pronouncing engines were removed in 2026-12:
+pronunciation is now a lookup table downloaded on demand, see below.)
 
 Large language data is **not** shipped in the package:
 
 - word-frequency tables are downloaded on demand from the Hugging Face dataset
-  `vocabradar/wordfreq` (SHA-256 verified before use);
-- kuromoji Japanese dictionary files are fetched from a public CDN and cached
-  in the Cache API (`kuro-dict-v1`);
-- phonemize language packs are generated into `src/lib/vendor/phonemize/` by
-  `scripts/build-phonemize.mjs` before packaging (§3.4).
+  `vocabradar/VocabFreq` (SHA-256 verified before use);
+- translation packs, related-word tables and the pronunciation map are
+  downloaded on demand from the Hugging Face datasets `vocabradar/WordTranslation`,
+  `vocabradar/WordEmbedding` and `vocabradar/VocabPhoneticMap` respectively
+  (integrity checked before use).
 
 ## 5. First-party source files
 
@@ -150,12 +140,10 @@ third-party vendor files as distributed by their upstreams.
   HTML/CSS 由 stripHtmlCssComments 原位剥 HTML 注释与 CSS 块注释（含内联 style 块），
   删后清行尾空白并压 3+ 连空行为 1，不另行压缩空白、多行可读；
   ② esbuild 将 4 个
-  content script 入口各合并为单文件（拼接）；③ `build-phonemize.mjs` 用 esbuild
-  打包第三方注音库为每语言一个预构建文件（产物已随包提供）；
-  ④ 提交包（`-upload`）在此之上再过一遍 terser `compress`（mangle 关闭，不混淆）：
+  content script 入口各合并为单文件（拼接）；
+  ③ 提交包（`-upload`）在此之上再过一遍 terser `compress`（mangle 关闭，不混淆）：
   死代码消除+语法压缩，输出仍为多行可读；跨文件 import/export 名、
   classic 全局名、属性名/dataset/存储键全部保留；vendor/data 一律不动；
   内容脚本 import URL 的 `?v=` 为内容 MD5 哈希，同源码复现哈希一致，无时间戳/随机数。
-- `*.msgpack.bin` / `*.dat.bin` 内容仍是 gzip，仅因 Edge 商店拒绝 `.gz` 扩展名而改名；
-  tessdata 已真解压并以 `gzip:false` 加载。
-- `src/lib/vendor/` 为第三方开源库，按原样分发，构建不改动。
+- `src/lib/vendor/` 为第三方开源库，按原样分发，构建不改动；注音不再随包引擎，
+  按需从 HF 数据集 `vocabradar/VocabPhoneticMap` 下载查表（SHA-256 校验）。

@@ -11,10 +11,10 @@ import { handleSubCacheGet, handleSubCachePut, handleSubCacheDel } from './sub-c
 import { handleParseMaterial } from './parse-material.js';
 import { handleOcrRecognize } from './ocr.js';
 import { handleAsrLlmFile, handleSegmentByLlm } from './asr.js';
-import { handleLlmChat, handleLlmTranslate } from './llm.js';
+import { handleLlmChat, handleLlmTranslate, handleLlmLookup } from './llm.js';
 import {
   handleFetchSubtitle, submitAsrJobOnce, handleAsrJobPoll, handleYtdlSubtitles,
-  handleFetchUrl, handleFetchText, handleKuroFetch
+  handleFetchUrl, handleFetchText
 } from './backend.js';
 import { wfFetchMemoized, wfLangsMemoized } from './wf.js';
 
@@ -194,8 +194,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;
     case 'FETCH_URL':
-      // content script 受页面 CSP 限制无法 fetch CDN，diverse-lemmas 词典数据
-      //   下载需经 SW 代理（SW 有 host_permissions <all_urls>）。
+      // content script 受页面 CSP 限制无法 fetch CDN，远程数据下载需经 SW 代理
+      //   （SW 有 host_permissions <all_urls>）。
       handleFetchUrl(msg.url)
         .then((data) => sendResponse({ ok: true, data }))
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
@@ -204,15 +204,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // Parser 链接抓取（guide 页 CSP connect-src 白名单不含任意站点，
       //   页面直 fetch 被拒——见 handleFetchText 头注释），返回纯文本。
       handleFetchText(msg.url)
-        .then((r) => sendResponse(r))
-        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
-      return true;
-    case 'KURO_FETCH':
-      // kuromoji 日语注音词典 CDN 中转：词典 12 个 .dat.gz 不随包，
-      //   phonemize-ja.mjs（构建时 patch 过的 BrowserDictionaryLoader）经本消息请求，
-      //   SW 代理 fetch 直传 ArrayBuffer（本地 Cache API 命中则直接回缓存，不发网络）。
-      //   白名单/回退链/缓存见 handleKuroFetch。
-      handleKuroFetch(msg.url)
         .then((r) => sendResponse(r))
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;
@@ -252,6 +243,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         .then((r) => sendResponse(r))
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;
+    // 第613次：主动查询的结构化词典（释义+音标，JSON）——content 侧组装提示词，
+    //   SW 加专用 system 提示词直发；JSON 解析与词典回写在 content 侧 llm-lookup.js。
+    case 'LLM_LOOKUP':
+      handleLlmLookup(msg.prompt)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
     // 打开引导页：Chat 面板"打开设置配置模型"按钮，或两侧栏 ⋯「停用本站」
     //   （section:'deactivate' + pattern 当前域名 → ?deactivate=<地址> 查询串，
     //   引导页 src/guide/deactivate.js 据此切设定栏/展开停用组/定位该地址行）。
@@ -268,9 +266,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // 统一词典 WORD_DB_* / DICT_CACHE_* 消息分发：content script 经 sendMessage
     //   请求 SW 操作 IndexedDB（CS 的 IDB 按站点隔离），词典缓存读写也走本分发。
     default:
-      // 先尝试 WORD_DB_* / DICT_CACHE_* / LEMMAS_* / LEMMATIZE_*（逐词词形还原）消息，
-      //   转发给 handleWordDbMessage。
-      if (msg.type && (msg.type.startsWith('WORD_DB_') || msg.type.startsWith('DICT_CACHE_') || msg.type.startsWith('LEMMAS_') || msg.type.startsWith('LEMMATIZE_'))) {
+      // 先尝试 WORD_DB_* / DICT_CACHE_* 消息，转发给 handleWordDbMessage。
+      //   第597次：LEMMAS_*/LEMMATIZE_* 前缀随词形功能移除。
+      if (msg.type && (msg.type.startsWith('WORD_DB_') || msg.type.startsWith('DICT_CACHE_'))) {
         // handleWordDbMessage 是 async 函数：isSW=false 时返回 false 且不调
         //   sendResponse，若 `if (handled) return true` 会令通道挂起——直接调用并
         //   return true 保持通道开放，.then 中 handled=false 时补发错误响应。

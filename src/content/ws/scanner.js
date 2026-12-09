@@ -12,16 +12,12 @@ import { findWordPositions } from '../../lib/tokenizer.js';
 import { ensureRanksReady } from '../../lib/dictionary.js';
 import { isBalancedParens, pickCleanShortTrans } from '../../lib/dict-clean.js';
 import { t } from '../../lib/i18n.js';
-// diverse-lemmas 语言名单（纯数据无依赖）：判定当前目标语是否有词形还原覆盖；
-// 无覆盖语种不显示常显原形（中/日原形即本身，无意义）。
-import { LANGUAGES } from '../../lib/vendor/diverse-lemmas/languages.js';
 // 扫描筛选常量的唯一定义处（与「给 AI 提取正文」共用同一套标准）
 import { JS_SENTINELS, NON_CONTENT_SELECTOR, SKIP_TAGS } from '../../lib/main-text.js';
 import { getPhonetic } from '../../lib/phonetics.js';
-import { lemmaFamily } from '../../lib/lemmatizer.js';
 import { translate, PRIO_WEB } from '../../lib/translator.js';
 import { getBlocks, getLastEmitAt, subscribe } from '../page-scan-bus.js';
-import { _activeTab, _allAnnotations, _annotateOov, _annotateRepeat, _annTemplate, _annotationsCache, _cachedLearnLang, _collectedSubs, _detailMode, _firstSentMap, _noAnnotation, _pageSentenceEls, _pageSentences, _rankThreshold, _root, _scanScheduled, _seenSentences, _seenWords, addSentenceKey, addWordKey, cssEscape, escapeHtml, formatTime, getBlockText, hasSentenceKey, hasWordKey, log, normSentKey, set_allAnnotations, set_annotationsCache, set_collectedSubs, set_firstSentMap, set_pageSentenceEls, set_pageSentences, set_scanScheduled, set_seenSentences, set_seenWords, splitSentences } from './core.js';
+import { _activeTab, _allAnnotations, _annotateOov, _annotateRepeat, _annTemplate, _annotationsCache, _collectedSubs, _detailMode, _firstSentMap, _noAnnotation, _pageSentenceEls, _pageSentences, _rankThreshold, _root, _scanScheduled, _seenSentences, _seenWords, addSentenceKey, addWordKey, cssEscape, escapeHtml, formatTime, getBlockText, hasSentenceKey, hasWordKey, log, normSentKey, set_allAnnotations, set_annotationsCache, set_collectedSubs, set_firstSentMap, set_pageSentenceEls, set_pageSentences, set_scanScheduled, set_seenSentences, set_seenWords, splitSentences } from './core.js';
 // 渲染走 annTemplate 模板拆分（pre+释义+post）
 import { splitAnnTemplate } from '../../lib/styles.js';
 
@@ -296,7 +292,7 @@ function sentHasWord(sentLower, wordLower) {
  * 消费总线单块扫描结果（text-hint 产出的 { text, words:[...注释] }）
  * 与 span 路径同一套"拆句 → 句子去重 → 按句过滤词 →
  *   appendPageSentence + pending 词异步翻译回填"逻辑，仅注释词来源改为总线词条
- *   （word/rank/tags/translations/lemma/isFirst），不读 DOM dataset。
+ *   （word/rank/tags/translations/isFirst），不读 DOM dataset。
  * @param {{text:string, words:Array}} block 总线块
  */
 function ingestPageBlock(block) {
@@ -344,7 +340,6 @@ function ingestPageBlock(block) {
         translations: w.translations || [],
         rank: (typeof w.rank === 'number' && isFinite(w.rank)) ? w.rank : null,
         isFirst: w.isFirst !== false,
-        lemma: w.lemma || '',
         pending: !(w.translations && w.translations.length)
       });
     }
@@ -399,7 +394,6 @@ function mergeAnnotationsForSentence(sent, sentLower, blockWords) {
         translations: w.translations || [],
         rank: (typeof w.rank === 'number' && isFinite(w.rank)) ? w.rank : null,
         isFirst: w.isFirst !== false,
-        lemma: w.lemma || '',
         pending: !(w.translations && w.translations.length)
       });
     }
@@ -546,7 +540,6 @@ function scanPageTextFromSpans(allSpans) {
           const tags = s.dataset.tags ? s.dataset.tags.split(',').filter(Boolean) : [];
           const translations = s.dataset.translations ? s.dataset.translations.split('；').filter(Boolean) : [];
           const isFirst = !s.classList.contains('beaver-word-later');
-          const lemma = s.dataset.lemma || '';
 
           anns.push({
             word,
@@ -554,7 +547,6 @@ function scanPageTextFromSpans(allSpans) {
             translations,
             rank: (typeof rank === 'number' && isFinite(rank)) ? rank : null,
             isFirst,
-            lemma,
             pending: translations.length === 0
           });
         }
@@ -1258,7 +1250,7 @@ async function fillPhoneticAsync(line, word, context) {
   if (!span) return;
   span.textContent = '…';
   try {
-    // 日文连带上下文查注音——句子整句透传；非 ja 忽略，行为不变。
+    // 注音统一走目标语言查表；context 仅为旧 ja 句级形态分析保留，现已忽略（第613次）。
     const phon = await getPhonetic(word, undefined, context);
     if (!line.isConnected) return;
     const curSpan = line.querySelector('.beaver-web-ann-phonetic');
@@ -1273,111 +1265,7 @@ async function fillPhoneticAsync(line, word, context) {
 }
 
 // === 生词表 ===
-// 原形折叠诊断：首个词表条目渲染时打一行门闸状态（之后不再打），
-// 与视频侧同口径，用户反馈"没见着"时凭此行定位。
-let _lemmaDiagDoneWs = false;
-// 原形折叠三件套（与 vs/subtitle-renderer.js 同口径，
-// 独立实现——两侧 _allAnnotations/去重键各归各模块，不跨模块读状态）。
-/**
- * 目标语是否有词形还原覆盖（diverse-lemmas LANGUAGES 名单为准）
- * @param {string} lang 语言码
- * @returns {boolean}
- */
-function supportsLemmaLang(lang) {
-  if (!LANGUAGES) return false;
-  return Object.prototype.hasOwnProperty.call(LANGUAGES, String(lang || '').toLowerCase());
-}
-
-/**
- * 条目展示用原形：有还原结果用还原值，否则用词面小写（原词即原形也说）
- * 与视频侧同口径，统一小写（历史 IDB 表层大小写坏档到显示层归一）。
- * @param {{word:string,lemma?:string|null}} a 注释条目
- * @returns {string} 原形文本（小写键形式）
- */
-function lemmaDisplayOf(a) {
-  const w = String((a && a.word) || '');
-  const l = String((a && a.lemma) || '').trim();
-  return (l || w.toLowerCase() || w).toLowerCase();
-}
-
-/**
- * 同原形归组键（与展示值同口径：lemma 缺失即词面小写）
- * @param {{word:string,lemma?:string|null}} a 注释条目
- * @returns {string}
- */
-function lemmaKeyOf(a) {
-  return lemmaDisplayOf(a).toLowerCase();
-}
-
-/**
- * 原形折叠开关（导出给 ui.js 的点击委托调用）
- *
- * 与 vs/subtitle-renderer.js 同口径。
- * 展开为纯词单行（同行列词，`, ` 分隔，块底色，不斜体，
- *   当前词加粗；展示统一小写）＋家族取词补齐。释义列删除（经常缺勤像 bug）。
- * @param {HTMLElement} itemEl 生词表条目 div.beaver-web-word-item
- */
-export function toggleLemmaGroup(itemEl) {
-  if (!itemEl || !itemEl.isConnected) return;
-  const box = itemEl.querySelector('.beaver-w-lemma-group');
-  const btn = itemEl.querySelector('.beaver-w-lemma-toggle');
-  if (!box || !btn) return;
-  // 已展开 → 收起并清空（下次展开重新查，保证与最新数据一致）
-  if (box.style.display !== 'none') {
-    box.style.display = 'none';
-    box.innerHTML = '';
-    btn.classList.remove('open');
-    btn.title = t('th.lemmaExpand');
-    return;
-  }
-  const key = String(box.dataset.lemma || '').toLowerCase();
-  if (!key) return;
-  const seen = new Set();
-  const words = [];
-  const pushWord = (w) => {
-    const s = String(w || '').trim().toLowerCase();
-    if (!s || seen.has(s)) return;
-    seen.add(s);
-    words.push(s);
-  };
-  // 当前词置顶（展示统一小写）
-  pushWord(itemEl.dataset.word || '');
-  for (const m of _allAnnotations) {
-    if (lemmaKeyOf(m) !== key) continue;
-    pushWord(m.word);
-  }
-  if (words.length === 0) return;
-  const selfLower = words[0];
-  box.innerHTML = words.map((w) => (w === selfLower ? `<b>${escapeHtml(w)}</b>` : escapeHtml(w))).join(', ')
-    + `<span class="beaver-w-lemma-more">, …</span>`;
-  box.style.display = '';
-  btn.classList.add('open');
-  btn.title = t('th.lemmaCollapse');
-  // 同族补齐（异步）：整表家族去重后追加；失败/无新增时吃掉占位
-  lemmaFamily(key, _cachedLearnLang, 20).then((fam) => {
-    if (!box.isConnected || box.style.display === 'none') return;
-    const ph = box.querySelector('.beaver-w-lemma-more');
-    const extra = [];
-    for (const w of (fam || [])) {
-      const s = String(w || '').trim().toLowerCase();
-      if (!s || seen.has(s)) continue;
-      seen.add(s);
-      extra.push(s);
-    }
-    const html = extra.map((w) => escapeHtml(w)).join(', ');
-    if (ph) ph.outerHTML = extra.length > 0 ? ', ' + html : '';
-    else if (extra.length > 0) box.insertAdjacentHTML('beforeend', ', ' + html);
-  }).catch(() => {
-    const ph = box.querySelector('.beaver-w-lemma-more');
-    if (ph) ph.remove();
-  });
-}
-
 function createWordPanelItem(a) {
-  if (!_lemmaDiagDoneWs) {
-    _lemmaDiagDoneWs = true;
-    try { log(`原形折叠门闸: learnLang=${_cachedLearnLang} 有覆盖=${supportsLemmaLang(_cachedLearnLang)} 首词=${(a && a.word) || ''} 原形=${lemmaDisplayOf(a)}`); } catch (_) {}
-  }
   const div = document.createElement('div');
   div.className = 'beaver-web-word-item' + (a.pending ? ' pending' : '');
   // data-word 统一用 wordDedupKey（trim+小写）存储，与 collectToWordPanel 的数组层
@@ -1404,29 +1292,12 @@ function createWordPanelItem(a) {
     transText = t('ws.noDef');
   }
   const tagsText = (a.tags && a.tags.length > 0) ? escapeHtml(a.tags.join(',')) : '';
-  // 词表条目压行：顺序为单词 → 喇叭 → 音标 → 词形(原形≠词面时) → 释义 → 几阶 → 标签，
+  // 词表条目压行：顺序为单词 → 喇叭 → 音标 → 释义 → 几阶 → 标签，
   //   全部内联流动，沿一行自然换行，不逐项独占一行
   let html = `<span class="beaver-w-word">${escapeHtml(a.word || '')}</span>`;
   // 用户要求"音标前加一个喇叭按钮"。点击朗读单词（Web Speech API）。
   // 用户要求"喇叭音标应当紧贴"，去掉两者之间的空格
   html += ` <button class="beaver-w-speak" data-word="${escapeHtml(a.word || '')}" title="🔊">🔊</button><span class="beaver-w-phonetic" data-word="${escapeHtml(a.word || '')}"></span>`;
-  // 词形还原——原形与词面不同时显示（如 running→run）。
-  //   用户要求"词形还原即便原形也要说，右加上折叠符号，
-  //   若展开列出所有同原词形的单词，展开的时候再查"。与视频侧同口径：
-  //   有覆盖语种常显"原形：X"＋折叠按钮，展开时以当前 _allAnnotations 归组懒查；
-  //   无覆盖语种走兜底分支（仅原形≠词面时显示）。目标语读 core 的 _cachedLearnLang
-  //  （活绑定，免重复监听）。
-  //   用户要求 chip 化——原形 chip 即按钮（斜体＋底色见 CSS），
-  //   无"原形："前缀无 ▶/▼ 后缀，展开态靠 .open 换底色区分。与视频侧同口径。
-  const lemmaTextWs = lemmaDisplayOf(a);
-  if (supportsLemmaLang(_cachedLearnLang)) {
-    html += ` <button class="beaver-w-lemma-toggle" data-lemma="${escapeHtml(lemmaTextWs)}" title="${escapeHtml(t('th.lemmaExpand'))}">${escapeHtml(lemmaTextWs)}</button><div class="beaver-w-lemma-group" data-lemma="${escapeHtml(lemmaTextWs)}" style="display:none"></div>`;
-  } else {
-    const lemma = (a.lemma || '').trim();
-    if (lemma && lemma.toLowerCase() !== String(a.word || '').toLowerCase()) {
-      html += ` <span class="beaver-w-lemma">${escapeHtml(t('th.lemma'))}: ${escapeHtml(lemma)}</span>`;
-    }
-  }
   html += ` <span class="beaver-w-trans">${transText}</span>`;
   if (rankText) html += ` <span class="beaver-w-rank">${rankText}</span>`;
   if (tagsText) html += ` <span class="beaver-w-tags">${tagsText}</span>`;

@@ -1016,7 +1016,8 @@ PAGES.ytdl = async function (main) {
           `${i + 1}\n${ts(c.start)} --> ${ts(c.end)}\n${c.text}\n`).join('\n');
         const a = el('a', {
           href: URL.createObjectURL(new Blob([srt], { type: 'text/plain' })),
-          download: 'subtitles.srt',
+          // 第592次：保存文件名用站点-视频 key（响应带 key），无 key 兜底旧名
+          download: (r.key || 'subtitles') + '.srt',
         }, t('Save subtitles.srt ({lang}, {kind}, {n} cues)', { lang: r.lang, kind: r.kind, n: r.cues.length }));
         save.innerHTML = '';
         save.append(a);
@@ -1037,10 +1038,13 @@ PAGES.ytdl = async function (main) {
       } else if (task.state === 'done') {
         clearInterval(timer);
         prog.textContent = t('Done: {name}', { name: task.filename });
-        player.src = `/media/${taskId}`;
+        // 第592次：产物落盘文件名为站点-视频 key（task.key），/media 按 stem 精确匹配；
+        // 老后端任务无 key 字段回退 taskId（旧 uuid 产物 stem 仍可命中）
+        const mediaId = task.key || taskId;
+        player.src = `/media/${mediaId}`;
         player.classList.remove('hidden');
         save.innerHTML = '';
-        save.append(el('a', { href: `/media/${taskId}`, download: task.filename || '' }, t('Save file')));
+        save.append(el('a', { href: `/media/${mediaId}`, download: task.filename || '' }, t('Save file')));
       } else if (task.state === 'error') {
         clearInterval(timer);
         prog.textContent = t('Failed: {msg}', { msg: task.error || t('unknown error') });

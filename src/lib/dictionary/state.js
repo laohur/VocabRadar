@@ -18,9 +18,9 @@ export const DEFAULT_SOURCE_LANG = 'en';
 // === 加载状态 ===
 // 当前已加载的语言（缓存 key），避免同语言重复加载
 // 统一词典：Map<word_lower, entry>，entry 含单词全部属性--
-//   { rank, tags, lemma, translation, translationLang, phonetic }
+//   { rank, tags, translation, translationLang, phonetic }
 // 用户裁定"词典只有一个，所有关于单词的属性都在其中"：
-//   - rank/tags：装载/投影时全量就位；lemma：投影带出已持久化的词形（跨会话免重还原）；
+//   - rank/tags：装载/投影时全量就位；
 //   - translation/translationLang/phonetic：体积大，词条保留字段、首次 lookupFull 按需
 //     直读 IDB 懒填充，此后直读内存词典（免每次查 IDB）。
 // 加载 Promise（避免并发加载）

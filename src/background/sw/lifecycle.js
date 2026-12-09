@@ -285,10 +285,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   const curVersion = chrome.runtime.getManifest().version;
   chrome.storage.local.get(['_lastDictClearVersion'], (res) => {
     if (res._lastDictClearVersion !== curVersion) {
-      // idbClearAll 清理范围已补全（分表+meta+dictCache+旧words）：diverse-lemmas
-      //   词形还原数据并入 dictCache store，vendor storage.js 的独立 'diverse-lemmas'
-      //   库在扩展中从未打开（无 import），故无需 deleteDatabase——清 dictCache
-      //   即为"可复取缓存彻底清"。
+      // idbClearAll 清理范围已补全（分表+meta+dictCache+旧words）：清 dictCache
+      //   即为"可复取缓存彻底清"（第591次词形还原移除后无独立词形库）。
       //   用户数据（My Words/设定，storage.local）不动；代价：更新后首次冷装载慢一轮（重拉重建）。
       clearIdbAll().catch(() => {});
       chrome.storage.local.set({ _lastDictClearVersion: curVersion });

@@ -1,8 +1,9 @@
 """翻译引擎：config <translate>.model 选模型（值 = translate_llm.cards 卡片名）。
 
 - 全部走翻译专用 llama-server 实例（app 装配的 translate_llm 引擎，内部端口
-  7789，与对话 LLM 的 7788 分开启停、分开选卡）：默认卡 tencent/Hy-MT2-1.8B
-  （2026-10-V1 基准主选），备选 mradermacher/LMT-60-1.7B 与 LMT-60-0.6B
+  7789，与对话 LLM 的 7788 分开启停、分开选卡）：默认卡 tencent/Hy-MT3-1.8B
+  （2026-11-24 三代开源，迭代 2026-10-V1 基准主选 Hy-MT2-1.8B），备选
+  mradermacher/LMT-60-1.7B 与 LMT-60-0.6B
   （NiuTrans 官方权重社区量化，NLLB 平替；官方英文三行式模板全系共用，
   同一 60 语清单）。OpenAI /v1/chat/completions；贪心解码 +
   enable_thinking=False，<think> 块兜底剥离。
@@ -10,8 +11,9 @@
   通用中文指令模板。占位符：{dst}=目标语言中文名、{src_en}/{dst_en}=源/目标
   语言英文名、{text}=原文。翻译特化模型各有官方模板措辞，混用会假崩坏
   （LMT-60 被套中文指令曾致 zh2en 输出中文，lab 翻译调研 §5 事故）：
-  Hy-MT2 用腾讯官方中文指令；LMT-60 必须用官方英文三行式 + 英语言名
-  （src=auto 经 Unicode 脚本探测补齐，探测覆盖见 _SCRIPT_RANGES，缺省英语）。
+  Hy-MT3 用腾讯官方中文指令（与二代措辞一致）；LMT-60 必须用官方英文三行式
+  + 英语言名（src=auto 经 Unicode 脚本探测补齐，探测覆盖见 _SCRIPT_RANGES，
+  缺省英语）。
 - 历史注记：进程内 NLLB-200-600M CT2 快路径已移除（CC-BY-NC 商用风险 +
   2026-10 基准专名漏译/长文乱码，被 LMT-60-0.6B 全面替代），ctranslate2/
   sentencepiece 依赖退场（faster-whisper 移除后无残留消费方）；"nllb"
@@ -193,7 +195,7 @@ class TranslateEngine:
         dst_zh = _LANG_NAMES_ZH.get(dst, dst)
         src_zh = _LANG_NAMES_ZH.get(src)
         # 卡片自带翻译提示词模板（translate_prompt）优先：翻译特化模型各有
-        # 官方模板措辞（Hy-MT2 腾讯中文指令 / LMT-60 官方英文三行式，bench
+        # 官方模板措辞（Hy-MT3 腾讯中文指令 / LMT-60 官方英文三行式，bench
         # 即按卡分发实测）。占位符逐一 replace 不走 str.format——文本含
         # 花括号也不炸；dst/src 先替换、text 最后替换，避免正文字面量被
         # 二次扫描。

@@ -23,7 +23,7 @@
 //     getAvailability/getTranslator、targetScriptOk 文字系统校验）
 //   - online-channels.js：SW 在线渠道消息通道 sendMessage（TRANSLATE_TEXT 转发 + 80 秒超时）
 //   - index.js：翻译主流程（getWordCached/setWordCached 词典缓存、优先级队列、
-//     translate/_processQueue/_translateInternal/translateWithLemma），并作为目录统一出口
+//     translate/_processQueue/_translateInternal），并作为目录统一出口
 //     re-export shared.js 与 builtin-translator.js 的原导出符号
 // 跨模块共享状态铁律：transState（语言对）与 _lastChannel 唯一实例在 shared.js，
 //   各子模块经 import 同源引用，绝不复制两份。

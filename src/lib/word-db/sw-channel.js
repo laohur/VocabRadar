@@ -8,9 +8,11 @@
 //   getLangProjection / bulkWriteDictionary / handleWordDbMessage
 // 第515次（用户裁定"死分支删除"）：DICT_CACHE_GET/SET 与 LEMMAS_GET 消息
 //   分支及 getDictCache/setDictCache 函数删除——全库无发送方（第225次删 DICT_CACHE_STAT 同源裁定）。
+// 第597次：词形还原功能整体移除——LEMMATIZE_WORD/LEMMATIZE_FAMILY/WORD_DB_LEMMAS_SIZE
+//   消息分支与 lemmasSize 一并删除。
 // 路由规则（与拆分前完全一致）：DIRECT_IDB（现恒 false）直连优先 -> isSW 直接
 //   操作 IDB（db-ops.js）-> runtimeValid 时 chrome.runtime.sendMessage 经 SW
-//   代为操作。handleWordDbMessage 为 SW 侧 WORD_DB_*/LEMMATIZE_* 消息分发器
+//   代为操作。handleWordDbMessage 为 SW 侧 WORD_DB_* 消息分发器
 //   （service-worker.js 注册调用），消息类型字符串逐字保留未动。
 // ============================================================
 
@@ -22,12 +24,14 @@ import {
   idbReadMeta
 } from './db-ops.js';
 import { _projCache } from './projection-cache.js';
-import { lemmasSizeCached, swLemmatizeWord, swLemmaFamily, scheduleHotRebuild } from './lemmas-engine.js';
 // 第561次：站点 CDN 数据引擎（翻译包回填 / 相关词汇预计算近邻表查表）。
 //   引擎仅 SW 上下文执行（db-ops getDB isSW 守卫），CS 经下方 WORD_DB_TRANS_PACK /
 //   WORD_DB_RELATED 消息路由（router.js 的 WORD_DB_ 前缀转发天然覆盖）。
 import { ensureTransPack } from './trans-pack.js';
 import { swRelatedWords, invalidateRelRankIndex } from './embeddings-engine.js';
+// 第613次：注音映射表引擎（VocabPhoneticMap 按语 .tsv.gz，SW 下载/校验/解压/查表）。
+//   引擎仅 SW 上下文执行（isSW 守卫），CS 经下方 WORD_DB_PHONETIC 消息路由。
+import { swPhoneticValue, invalidatePhoneticMap } from './phonetic-map.js';
 // 第570次：句翻译缓存原语（哑 KV，管理方 sw/translate.js handleSentTrans*）。
 //   经本文件再导出供门面 word-db.js 聚合（SW 侧消息走 router.js SENT_TRANS_* 直达，
 //   不过 handleWordDbMessage——s_sent 非词典语义，不占 WORD_DB_ 前缀）。
@@ -69,22 +73,6 @@ export async function countTranslationEntries(lang) {
   }
 }
 
-// 第三百三十九次：词形数据（扩展数据域 dictCache.lemmas）按语言计数——同上分项统计用。
-//   走 lemmasSizeCached：仅读缓存绝不触发 CDN 下载；未装载如实回 0。
-export async function lemmasSize(lang) {
-  if (!lang) return 0;
-  if (isSW) {
-    try { return (await lemmasSizeCached(lang)).size || 0; } catch (e) { return 0; }
-  }
-  if (!runtimeValid()) return 0;
-  try {
-    const resp = await chrome.runtime.sendMessage({ type: 'WORD_DB_LEMMAS_SIZE', lang });
-    return resp && resp.ok ? (resp.size || 0) : 0;
-  } catch (e) {
-    return 0;
-  }
-}
-
 // 第561次：站点 CDN 翻译包确保（下载/回填 d_trans/30 天过期对账）——
 //   页面侧词典装载链（projection.js）fire-and-forget 触发；isSW 直调（SW 内部调用场景），
 //   CS 经 WORD_DB_TRANS_PACK 消息。失败返回 {ok:false,error} 不抛（触发方不阻塞主链）。
@@ -113,6 +101,24 @@ export async function relatedWords(lang, word) {
     return resp || { ok: false, words: [], error: 'SW 未响应' };
   } catch (e) {
     return { ok: false, words: [], error: String((e && e.message) || e) };
+  }
+}
+
+// 第613次：单词注音查询（VocabPhoneticMap 查表）——卡片/扫描/字幕注音异步调用；
+//   isSW 直调，CS 经 WORD_DB_PHONETIC 消息。未收录/未命中返回空串（调用方隐藏）。
+//   v = 调用方的 phonetic 引擎版本，SW 命中时随回写一并落库。
+export async function phoneticLookup(lang, word, v) {
+  if (isSW) {
+    try { return await swPhoneticValue(lang, word); } catch (e) {
+      return { ok: false, phonetic: '', error: String((e && e.message) || e) };
+    }
+  }
+  if (!runtimeValid()) return { ok: false, phonetic: '', error: 'runtime unavailable' };
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'WORD_DB_PHONETIC', lang, word, v });
+    return resp || { ok: false, phonetic: '', error: 'SW 未响应' };
+  } catch (e) {
+    return { ok: false, phonetic: '', error: String((e && e.message) || e) };
   }
 }
 
@@ -158,7 +164,7 @@ export async function putWord(record) {
 /**
  * 部分更新（合并 patch 到现有记录，不存在则创建）
  * 反思：用于 translation/phonetic 等字段的独立更新。
- *   rank/lemma/tags 由 lookupFull 一次性写入，不通过此函数。
+ *   rank/tags 由 lookupFull 一次性写入，不通过此函数。
  * @param {string} lang
  * @param {string} word
  * @param {object} patch 待合并字段（如 { translation: "你好", translationLang: "zh" }）
@@ -226,7 +232,7 @@ export async function clearAll() {
  * SW：批量写入/合并词典字段（仅 SW，内存读-合并后单事务写）
  * 反思：IDB 不支持部分字段更新；旧版逐条 get->merge->put 在 5 万+ 词条时过慢。
  *   先经 by-lang 游标把 lang 全部现有记录读入内存 Map，合并 rank/tags 后单事务 put，
- *   保留已存在的 translation/phonetic/lemma 字段，互不覆盖。
+ *   保留已存在的 translation/phonetic 字段，互不覆盖。
  * @param {string} lang
  * @param {Array<{word:string, rank?:number, tags?:string[]}>} entries
  */
@@ -418,7 +424,7 @@ async function _loadProjCachedInner(lang) {
   try {
     const _o = _idbDetail || {};
     console.log(`[VocabRadar][word-db] 投影取数(${lang}) 源=${_src} 总${_ms.total}ms ｜ meta对账 ${_ms.meta}ms ｜ IDB ${_ms.idb}ms`
-      + (_idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/lemma ${_o.lemmas || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0}+${_o.lemmaRows || 0} 行）` : ''));
+      + (_idbDetail ? `（连接 ${_o.open || 0}/rank ${_o.ranks || 0}/tags ${_o.tags || 0}/meta ${_o.meta || 0}ms，${_o.rankRows || 0}+${_o.tagRows || 0} 行）` : ''));
   } catch (e) { /* ignore */ }
   return proj;
 }
@@ -673,7 +679,7 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
       }
       case 'WORD_DB_GET_LANG_PROJ': {
         // 反思（2026-08-20 第八十五次）：页面从词典读投影构建词频/词表 Map，
-        //   不再有独立的词频/词表缓存（dictCache 仅存 lemmas 词形数据）。
+        //   不再有独立的词频/词表缓存。
         // 反思（2026-08-20 第八十七次）：投影读取是整表扫描（~0.9s），每页都扫很浪费且
         //   词典日志反复出现。SW 内存缓存：SW 会话内同语言只扫一次；bulkWrite/清库时失效。
         // 第一百九十一次：扫库+填缓存抽为 loadProjCached（与 warmupDictProjection 共用，
@@ -752,9 +758,6 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
             } catch (e) {
               console.warn('[VocabRadar][word-db] 重建末块回填投影缓存失败（下次加载时扫描回填）:', e && e.message);
             }
-            // 第515次：词频表换代后重建词形热集（热集=词频表∩词形行）——
-            //   无状态/行未就绪为 no-op；fire-and-forget，不阻塞重建回执。
-            scheduleHotRebuild(msg.lang);
             // 第561次五轮：词频表换代 → rank 全局序可能位移，rank→word 反查缓存失效
             //   （相关词汇近邻表按 rank 行对齐，反查必须跟随当前词典）
             invalidateRelRankIndex(msg.lang);
@@ -786,16 +789,6 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
         }
         return true;
       }
-      case 'WORD_DB_LEMMAS_SIZE': {
-        // 第三百三十九次：词形数据仅读缓存计数（绝不触发 CDN 下载，见 lemmas-engine.js）。
-        try {
-          const r = await lemmasSizeCached(msg.lang);
-          sendResponse({ ok: true, size: r.size || 0 });
-        } catch (e) {
-          sendResponse({ ok: false, size: 0, error: String((e && e.message) || e) });
-        }
-        return true;
-      }
       case 'WORD_DB_PROJ_CACHE_INVALIDATE': {
         // 第一百五十二次（用户架构"前端直写 DB，后台仅刷新缓存"）：CS 直写成功后
         // 通知 SW 失效该语言内存投影缓存--SW 只做缓存一致性，不再承担数据通道。
@@ -814,22 +807,13 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
         await idbClearAll();
         _projCache.clear();   // 第584次：local 缓存退役，仅内存整清
         invalidateRelRankIndex(null);   // 第561次五轮：rank→word 反查缓存整清
+        invalidatePhoneticMap(null);    // 第613次：注音映射内存 Map 整清（rawfiles 随库清）
         sendResponse({ ok: true });
         return true;
       // 第515次：DICT_CACHE_GET/SET 与 LEMMAS_GET 死分支删除（用户裁定）——
-      //   全库无发送方；词形数据权威存储已是 d_lform 行+热集（lemmas-engine.js），
-      //   整表 blob 仅作迁移/续传凭据，不再经消息对外暴露。
+      //   全库无发送方；整表 blob 不再经消息对外暴露。
       // 第225次：DICT_CACHE_STAT 死分支删除（同源裁定）。
-      case 'LEMMATIZE_WORD':
-        // 反思（2026-08-16 第六十七次）：逐词词形还原--页面不拉整表，
-        //   每次只查一个词（首次构建 lemmatizer 可能读 IDB/首次下载，走 try/catch 兜底）。
-        sendResponse(await swLemmatizeWord(msg.word, msg.lang || 'en'));
-        return true;
-      case 'LEMMATIZE_FAMILY':
-        // 反思（2026-09-04）：同族反查--页面展开原形折叠时查某原形的全部同族词。
-        //   类型名带 LEMMATIZE_ 前缀，沿用 service-worker.js 既有前缀转发，无需改路由。
-        sendResponse(await swLemmaFamily(msg.lemma, msg.lang || 'en', msg.limit));
-        return true;
+      // 第597次：LEMMATIZE_WORD/LEMMATIZE_FAMILY/WORD_DB_LEMMAS_SIZE 随词形功能删除。
       case 'WORD_DB_TRANS_PACK':
         // 第561次：站点 CDN 翻译包确保（下载/回填 d_trans/30 天对账）。
         //   ensureTransPack 自带在途去重/会话完成标记/失败退避，重复触发无害；
@@ -843,6 +827,34 @@ export async function handleWordDbMessage(msg, sender, sendResponse) {
           sendResponse(await swRelatedWords(msg.lang, msg.word));
         } catch (e) {
           sendResponse({ ok: false, words: [], error: String((e && e.message) || e) });
+        }
+        return true;
+      }
+      case 'WORD_DB_PHONETIC': {
+        // 第613次：注音映射表查表（VocabPhoneticMap）。未收录/未命中返回空串、不写词典；
+        //   命中即回写 phonetic 字段（带 CS 传入的 engine 版本），跨页刷新直接命中 IDB。
+        //   第613次追加：LLM 主动查询写入的 phoneticSrc='llm' 优先——数据集结果后到
+        //   也不覆盖（否则 LLM 音标会被异步数据集查表冲掉）。
+        try {
+          const key = makeKey(msg.lang, String(msg.word || '').trim().toLowerCase());
+          const r = await swPhoneticValue(msg.lang, msg.word);
+          if (r && r.ok && r.phonetic) {
+            let existing = null;
+            try { existing = await idbGet(key); } catch (_) { existing = null; }
+            if (existing && existing.phoneticSrc === 'llm'
+                && existing.phoneticV === (Number.isFinite(msg.v) ? msg.v : 0)
+                && existing.phonetic) {
+              sendResponse({ ok: true, phonetic: existing.phonetic, source: 'llm' });
+              return true;
+            }
+            try {
+              await idbUpdate(key,
+                { phonetic: r.phonetic, phoneticV: Number.isFinite(msg.v) ? msg.v : 0, phoneticSrc: 'dataset' });
+            } catch (_) { /* 回写失败不阻塞本次返回 */ }
+          }
+          sendResponse(r);
+        } catch (e) {
+          sendResponse({ ok: false, phonetic: '', error: String((e && e.message) || e) });
         }
         return true;
       }

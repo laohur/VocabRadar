@@ -45,7 +45,7 @@ verified (SHA-256) before use.
   models, the VocabRadar backend, or your own OpenAI / Anthropic-compatible key.
 - **Optional local companion app** — a small Python service on
   `127.0.0.1:7777` that you run yourself: local LLM chat, transcription, OCR,
-  offline translation (local Hy-MT2 / LMT-60 models) and media/subtitle
+  offline translation (local Hy-MT3 / LMT-60 models) and media/subtitle
   downloading. Install with `python backend/scripts/install.py`, start with
   `python backend/app.py`.
 - **Companion practice site** — push your collected pages and scrolls to
@@ -90,9 +90,21 @@ the VocabRadar mini program (Chinese UI):
   [`vocabradar/WordEmbedding`](https://huggingface.co/datasets/vocabradar/WordEmbedding):
   int8 word vectors used to rank a word's nearest neighbours. Nearest-neighbour
   search runs on your device and nothing is uploaded.
+- **Pronunciation** — from the Hugging Face dataset
+  [`vocabradar/VocabPhoneticMap`](https://huggingface.co/datasets/vocabradar/VocabPhoneticMap):
+  a per-language word→pronunciation lookup table (IPA, pinyin for Chinese,
+  katakana for Japanese, romanization for Korean), downloaded on demand for the
+  language you are learning and integrity-checked (SHA-256). All listed
+  pronunciations are shown; lookups are cached locally and nothing is uploaded.
+- **Active lookups** — when you explicitly look up a word (hover card, click,
+  right-click or the sidebar query box), the extension first asks the AI
+  endpoint **you** configured for a definition and pronunciation, then falls
+  back to the local dictionary/dataset if that fails. Results are cached in the
+  local dictionary. Background highlighting and automatic annotations never
+  call the AI endpoint.
 - **Translations** — online channels, Chrome's built-in Translator API, the
   AI endpoint **you** configure, or the optional local companion app (local
-  Hy-MT2 / LMT-60 models, offline); only the text you explicitly look up is sent.
+  Hy-MT3 / LMT-60 models, offline); only the text you explicitly look up is sent.
 
 
 ## Privacy

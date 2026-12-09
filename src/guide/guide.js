@@ -330,19 +330,19 @@ function _startDictSpin(el, baseText) {
 function _reattachSpin(el) {
   if (_spinEl && _spinTimer) el.appendChild(_spinEl);
 }
-// 就绪行分项重取句柄（renderDictStatus 装载时注册；LEMMAS_READY 监听调用）
+// 就绪行分项重取句柄（renderDictStatus 装载时注册）
 let _refreshDictStats = null;
 function renderDictStatus() {
   const el = $('gDictStatus');
   if (!el) return;
   const zh = getLangState() === 'zh';
   const statusReady = (s) => (zh
-    ? `词典已就绪 · 词频 ${_fmt(s.rankCount)} 词 · 词表标签 ${_fmt(s.tagCount)} 词 · 翻译 ${_fmt(s.transCount)} 词 · 词形还原 ${_fmt(s.lemmaCount)} 词`
-    : `Dictionary ready · frequency ${_fmt(s.rankCount)} · word-list tags ${_fmt(s.tagCount)} · translations ${_fmt(s.transCount)} · lemmas ${_fmt(s.lemmaCount)}`);
+    ? `词典已就绪 · 词频 ${_fmt(s.rankCount)} 词 · 词表标签 ${_fmt(s.tagCount)} 词 · 翻译 ${_fmt(s.transCount)} 词`
+    : `Dictionary ready · frequency ${_fmt(s.rankCount)} · word-list tags ${_fmt(s.tagCount)} · translations ${_fmt(s.transCount)}`);
   // 分项统计异步取数后刷新就绪文案；统计失败不回退就绪态（数字维持未刷新前的兜底文案）
   // 翻译包后台补装期重取：补装在 projection.js 异步进行（不阻塞词典就绪），首次统计大概率
   //   取到补装前旧计数；transCount<1000 且 lang=en 时 2s 后重取（最多 3 次），小语种无内置包
-  //   不空转。其余字段（词频/词表/词形）就绪时已是终值。构建中数字照刷（有啥字段显示啥）——
+  //   不空转。其余字段（词频/词表）就绪时已是终值。构建中数字照刷（有啥字段显示啥）——
   //   行尾追加"后台构建中"标记，轮播 span 重挂行尾。
   const applyStats = (retries) => {
     Promise.resolve(getDictFieldStats()).then((s) => {
@@ -354,8 +354,7 @@ function renderDictStatus() {
       }
     }).catch(() => { /* 计数失败明示：保留已就绪基础文案，不掩饰也不阻断 */ });
   };
-  // applyStats 句柄留模块级：词形整表按需下载写入后 SW 广播 LEMMAS_READY（lemmas-engine.js），
-  //   init 处 onMessage 监听据此重取分项（消除"下载先于/晚于取数"造成的 lemmas 0 陈旧数字）
+  // applyStats 句柄留模块级：分字段后台合并到账时重取分项数字
   _refreshDictStats = applyStats;
   // 后台重建观察器：rebuildPending 清空（重建结束/失败）即停轮播并重取分项终值；
   //   构建中每 2s tick 顺带 applyStats(0)——字段到账即亮（如翻译先行回填完成后下一次 tick
@@ -1014,11 +1013,6 @@ async function init() {
   $('btnDetectOcr').addEventListener('click', () => detectService('ocr'));
   // 渠道状态行：周期刷新 SW 翻译登记簿（ch-health.js）
   initChHealth({ log, getLang: getLangState });
-  // 词形整表下载完成广播（lemmas-engine.js 写入后发）：就绪行分项重取，
-  //   消除"下载先于/晚于取数"造成的 lemmas 0 陈旧数字。不 return true（无需应答）。
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'LEMMAS_READY' && _refreshDictStats) _refreshDictStats(0);
-  });
   // 分字段后台合并到账广播（projection.js：FAST 后台 Stage 2 合并/源重建完成时派发
   //   vr-dict-rebuilt）：词表标签等分项异步到账即重取分项数字（2026-10-06 用户裁定
   //   "各个字段独立……等有词表标签再加标签"——就绪行翻牌只等词频级，分项到一门亮

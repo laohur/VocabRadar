@@ -41,7 +41,7 @@ export const $ = (id) => document.getElementById(id);
 //     （注释/生词表/练习标签全复用）。
 //   - 文本侧栏（content/web-sidebar-impl.js）：按网页同款方式启动（悬浮球）；
 //     OCR 识别行经单次扫描总线（page-scan-bus.emitBlock）喂入其"句"标签，
-//     词条形状与 text-hint 推送完全一致（word/rank/tags/translations/lemma）。
+//     词条形状与 text-hint 推送完全一致（word/rank/tags/translations）。
 let _guideSidebarMod = null;    // video-sidebar.js 模块引用（动态 import 单例）
 let _videoSubsTimer = null;     // updateSubtitles 防抖（逐句到达，合并推送）
 
@@ -140,7 +140,6 @@ function emitOcrBlock(text, anns) {
           rank: a.rank,
           tags: a.tags || [],
           translations: a.translations || [],
-          lemma: a.lemma || '',
           isFirst: true
         }))
       });

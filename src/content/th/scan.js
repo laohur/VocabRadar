@@ -27,7 +27,7 @@ import { extractWordMatches } from '../../lib/tokenizer.js';
 //   启动/停止/清扫/去重/挂载成功等流水默认静默；warn/error 异常信号不受阀门影响
 //   （30s 门闸 console.error 保留，不可讳疾忌医）。
 import { isDebugLog } from '../../lib/log-flag.js';
-import { getDiagState as getLemmatizerDiagState } from '../../lib/lemmatizer.js';
+
 import { translate, PRIO_WEB } from '../../lib/translator.js';
 import { initLang } from '../../lib/i18n.js';
 import { isBalancedParens, pickCleanShortTrans } from '../../lib/dict-clean.js';
@@ -37,7 +37,7 @@ import { lookupWord, getRankMax, setRankMax, setMyWords, myWordsHit, isSameForm 
 // 第581次：释义语言词表命中判定（扫描生词剔除，用户裁定"剔除释义语言表"）
 import { isMeaningLangWord } from '../../lib/dictionary.js';
 // 用户拍板"拆分懒加载"：tooltip.js / panel.js 及其重依赖（chat.js、main-text.js、phonetics.js、
-//   diverse-lemmas/languages 词形表等）只服务 hover 悬浮 / 右键面板 / OCR 面板等
+//   词表等）只服务 hover 悬浮 / 右键面板 / OCR 面板等
 //   **交互**场景——启动路径（startHint→扫描）不再静态加载它们：本模块只绑惰性
 //   转发壳，首次交互才动态 import 真实现（模块缓存后近零开销）。两个 ensure 均
 //   幂等（thState.tooltip/panel 存在即 return），_uiLoad 完成后自动补建容器，
@@ -129,7 +129,7 @@ export async function startHint(settings) {
     //   完成回调只跑一次（_dictRescanArmed 幂等），失败静默由 3s 自愈兜底。
     let _dictRescanArmed = false;
     // 分阶段投影：ranks 先行——首屏高亮只认 rank，ranks 到即重扫出高亮
-    //   （tags/lemma 为空，悬浮细节随后补）；整投影就绪的既有重扫补全细节。两扫各跑一次，
+    //   （tags 为空，悬浮细节随后补）；整投影就绪的既有重扫补全细节。两扫各跑一次，
     //   均走同一 rescanNow（清 wordCache/seenWords/processed 后全量重扫），语义不变。
     let _ranksRescanArmed = false;
     try {
@@ -843,7 +843,7 @@ export async function processTextNode(textNode, stats) {
   }
 
   // 单次扫描总线——把块文本 + 注释结果推给文本侧栏（text-hint 是唯一扫描器，
-  //   侧栏不二次扫描）。词条带 rank/tags/translations/lemma/isFirst，翻译异步完成前
+  //   侧栏不二次扫描）。词条带 rank/tags/translations/isFirst，翻译异步完成前
   //   translations 可能为空，侧栏对 pending 词自行 translate 回填。
   //   文本取全块原文本（data-beaver-orig，无侧邻注释）而非本节点片段——侧栏拆句
   //   需完整句子；块内各文本节点都携带同一全块文本，侧栏按 _seenSentences 去重，
@@ -861,7 +861,6 @@ export async function processTextNode(textNode, stats) {
         rank: h.rank,
         tags: h.tags || [],
         translations: h.translations || [],
-        lemma: h.lemma || '',
         isFirst: h.isFirst !== false
       }))
     });
@@ -890,19 +889,18 @@ export async function processTextNode(textNode, stats) {
  *   释义异步获取：translate 仍调用（用于缓存和后续 hover 显示释义），但不阻塞高亮；
  *   翻译成功后通过 _wordCache 更新（下次该词出现时已有缓存）。
  *
- * 数据来源账本——rank/lemma/tags 的来源由 lookupFull 在 needsMaps 决策点真实计数
+ * 数据来源账本——rank/tags 的来源由 lookupFull 在 needsMaps 决策点真实计数
  *   （本函数把 stats 透传过去）；释义的来源在本函数决策点计数（IDB 译文命中=dict，
  *   否则在线获取=asm）；高频/表外跳过也在本函数真实计数。
  */
 export async function queryWord(lower, original, stats) {
-  // 统一词典——高亮路径优先从 IDB 读 rank/lemma/tags（lookupFull），词典内单词
+  // 统一词典——高亮路径优先从 IDB 读 rank/tags（lookupFull），词典内单词
   //   刷新页面/换网站后不再重建；仅 IDB 未命中才走 lookupWord（Maps 组装，
   //   lookupFull 会写回 IDB）。lookupWord 保留作回退（IDB 读取失败时降级）。
   let full = null;
   try { full = await lookupFull(lower, stats); } catch (e) { /* IDB 失败降级到 lookupWord */ }
   let rank = null;
   let tags = [];
-  let lemma = null;
   if (!full) {
     // lookupFull 异常降级：此路径未在 lookupFull 计数，此处补记组装来源
     const info = lookupWord(lower, thState.rankThreshold);
@@ -912,15 +910,13 @@ export async function queryWord(lower, original, stats) {
     }
     rank = info.rank;
     tags = info.tags || [];
-    lemma = info.lemma || null;
-    if (stats) { incField(stats, 'rank', 'asm'); incField(stats, 'lemma', 'asm'); incField(stats, 'tags', 'asm'); }
+    if (stats) { incField(stats, 'rank', 'asm'); incField(stats, 'tags', 'asm'); }
   } else {
     rank = full.rank;
     tags = full.tags || [];
-    lemma = full.lemma || null;
     // IDB 命中路径需手动做阈值范围过滤（lookupWord 内部已做，此处补上）
-    // My Words：生词（词形或原形）绕过词频范围强制标注
-    const _fresh = myWordsHit(lower, lemma).fresh;
+    // My Words：生词（词面精确）绕过词频范围强制标注
+    const _fresh = myWordsHit(lower).fresh;
     // 第581次（用户裁定"扫描生词的时候，剔除释义语言表"）：释义语言词表命中 →
     //   学习语言文本里的词若释义语言里也有，用户本就认识，不算生词不高亮。
     //   My Words 生词标记优先放行；词表未就绪时放行（懒装载中）。
@@ -936,9 +932,9 @@ export async function queryWord(lower, original, stats) {
     }
   }
 
-  // My Words 熟词拦截（优先级高于词频范围）：词形或原形命中熟词表一律不标注。
-  //   降级路径 lookupWord 内部已挡词形熟词，此处补原形熟词与 IDB 命中路径。
-  if (myWordsHit(lower, lemma).known) {
+  // My Words 熟词拦截（优先级高于词频范围）：词面命中熟词表一律不标注。
+  //   降级路径 lookupWord 内部已挡，此处补 IDB 命中路径。
+  if (myWordsHit(lower).known) {
     if (stats) incScalar(stats, 'highFreq');
     return null;
   }
@@ -968,19 +964,16 @@ export async function queryWord(lower, original, stats) {
       isWord: true,
       rank,
       tags,
-      lemma,
       translations: [full.translation]
     };
   }
 
-  // 先返回高亮信息（rank + tags + lemma），不等待翻译
-  // 用户要求："没有释义先标出来"——不因 translate 返回 null 而跳过高亮；
-  //   同时传递 lemma（词形还原原形）供浮层显示
+  // 先返回高亮信息（rank + tags），不等待翻译
+  // 用户要求："没有释义先标出来"——不因 translate 返回 null 而跳过高亮
   const result = {
     isWord: true,
     rank,        // 词典命中为数字，表外为 null
     tags,
-    lemma,       // 词形还原原形（running→run，直接命中为 null）
     translations: []  // 释义暂为空，异步获取后通过 _wordCache 更新
   };
 
@@ -1009,7 +1002,6 @@ export async function queryWord(lower, original, stats) {
         isWord: true,
         rank,
         tags,
-        lemma,
         translations: [translated]
       });
       // 侧邻注释异步回填：找到所有该词的 .beaver-word span，
@@ -1051,8 +1043,6 @@ export function wrapWordAt(textNode, h) {
   span.dataset.rank = (typeof h.rank === 'number' && isFinite(h.rank)) ? String(h.rank) : '';
   span.dataset.tags = (h.tags || []).join(',');
   span.dataset.translations = (h.translations || []).join('；');
-  // 词形还原原形（仅词形还原后命中时非空，如 running→run；直接命中或表外为空）
-  span.dataset.lemma = h.lemma || '';
   range.surroundContents(span);
   thState.wrapCount++;  // 诊断计数
   // 埋点：首次高亮时刻（thMark 首次为准）——诊断窗曾因漏打此埋点恒显示
@@ -1574,7 +1564,6 @@ export async function getDiagState() {
     } catch (_) { resolve({}); }
   });
   const dict = getDictDiagState();
-  const lem = getLemmatizerDiagState();
   const sample = {};
   // 诊断样本查词也会触发 query.js 的 ①②③ 逐词日志，诊断窗每次刷新都刷屏。
   //   用 quiet 括起来（引用计数安全）。
@@ -1582,12 +1571,12 @@ export async function getDiagState() {
   try {
     for (const w of ['hello', 'computer', 'running', 'bilibili']) {
       try {
-        // lookupFull 是 async，不 await 会拿到 Promise 对象，isWord/rank/lemma
+        // lookupFull 是 async，不 await 会拿到 Promise 对象，isWord/rank
         //   全部 undefined，样本永远显示 {tags:null, trans:null}，误导"词典没实现"。
         const r = await lookupFull(w);
         if (!r) { sample[w] = { error: '词典未就绪' }; continue; }
         sample[w] = {
-          isWord: r.isWord, rank: r.rank, lemma: r.lemma,
+          isWord: r.isWord, rank: r.rank,
           tags: (r.tags || []).length ? r.tags.join(',') : null,
           trans: r.pending ? 'pending' : ((r.translations && r.translations[0]) || null)
         };
@@ -1619,7 +1608,6 @@ export async function getDiagState() {
       contextValid: isContextValid()
     },
     dict,
-    lemmatizer: lem,
     // 全链路分段计时进诊断——用户症状「解析至多一秒，但体感好几秒才出现提示」，
     //   解析之外的耗时（空闲回调等待、词典装载、逐词串行查词、批间等待）必须能被看见。
     timing: getHintTiming(),
@@ -1633,7 +1621,7 @@ export async function getDiagState() {
       scanPendingRoot: thState.scanPendingRoot ? (thState.scanPendingRoot.nodeName || 'node') : null
     },
     // 词典层数据来源账本——最近几批"整句/逐块"处理的文本字符/分词/去重单词 与
-    //   各属性(rank/lemma/tags/释义) 词典直读 vs 组装 的真实计数。
+    //   各属性(rank/tags/释义) 词典直读 vs 组装 的真实计数。
     //   页内各处理模块（annotator 整句 / text-hint 逐块）共用同一账本，此处统一展示。
     stats: getBatches(),
     ui: {

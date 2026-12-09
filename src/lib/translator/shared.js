@@ -82,5 +82,5 @@ export function log(...args) {
   if (_debug) console.log(...args);
 }
 
-// _setLastChannel 供 index.js（_translateInternal/translateWithLemma）写渠道标记
+// _setLastChannel 供 index.js（_translateInternal）写渠道标记
 export { _setLastChannel };

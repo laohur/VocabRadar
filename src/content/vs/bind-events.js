@@ -51,7 +51,7 @@ import { closeAllPopups } from './build.js';
 import {
   setNoAnnotation, rerenderPanelOnly, setDetailMode, getDetailMode,
   rerenderSlotsFromCache, onWordListToggle, onCopy, onCommentClick,
-  onChatClickVs, toggleLemmaGroup
+  onChatClickVs
 } from './subtitle-renderer.js';
 import { onOcrClick } from './ocr.js';
 import { toast } from './toast.js';
@@ -322,7 +322,7 @@ export function bindEvents(options = {}) {
   langPanel.addEventListener('click', (e) => e.stopPropagation());
 
   // 填充三种语言下拉菜单选项
-  // 界面语言：UI_LANGS（十语，2026-10-29 用户令 zh/en/fr/de/it/ja/ko/pt/ru/es）
+  // 界面语言：UI_LANGS 十二语（2026-11-22 第595次 it/hi 递补，字母码序）
   const uiLangSel = _root.querySelector('#beaver-ui-lang');
   const srcLangSel = _root.querySelector('#beaver-learn-lang');
   const tgtLangSel = _root.querySelector('#beaver-meaning-lang');
@@ -558,17 +558,7 @@ export function bindEvents(options = {}) {
 
   // 喇叭按钮朗读（Web Speech API）。
   //   事件委托：所有 .beaver-w-speak 和 .beaver-ann-speak 按钮统一处理。
-  // 生词表原形折叠按钮（.beaver-w-lemma-toggle）同委托处理，
-  //   归组查询在展开瞬间发生（toggleLemmaGroup 内部读 _allAnnotations 现场值）。
   _root.addEventListener('click', (e) => {
-    const tgl = e.target.closest('.beaver-w-lemma-toggle');
-    if (tgl) {
-      e.stopPropagation();
-      e.preventDefault();
-      const item = tgl.closest('.beaver-word-item');
-      if (item) toggleLemmaGroup(item);
-      return;
-    }
     const btn = e.target.closest('.beaver-w-speak, .beaver-ann-speak');
     if (btn) {
       e.stopPropagation();

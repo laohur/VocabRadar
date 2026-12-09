@@ -20,7 +20,7 @@ VocabRadar 是 Chrome / Edge / Firefox 的浏览器扩展。它扫描你正在�
 - **单词卡片**——悬浮、右键、侧栏内嵌三种卡片统一显示词阶、标签、释义，以及同族词汇和按语义相似度排序的**相关词汇**。
 - **没字幕也能学**——装上可选的免费**本地配套程序**后，无字幕视频、录音、上传的音视频都在本机转写成可学文本（faster-whisper / Qwen3-ASR / MOSS / whisper.cpp，在配套程序里选引擎）；OCR 识别视频帧文字（硬字幕、幻灯片），走配套程序或你自己的 OpenAI / Anthropic 兼容 Key。不装配套程序，其余功能照常可用。
 - **AI 对话**——内置对话窗，可用本地配套程序的模型、河狸后端或你自己配置的 OpenAI / Anthropic 兼容 Key，结合上下文查词和讨论。
-- **可选本地配套程序**——自己在本机跑的 Python 服务（`127.0.0.1:7777`）：本地 LLM 对话、语音转写、OCR、离线翻译（本地 Hy-MT2 / LMT-60 模型）与音视频/字幕下载。安装 `python backend/scripts/install.py`，启动 `python backend/app.py`。
+- **可选本地配套程序**——自己在本机跑的 Python 服务（`127.0.0.1:7777`）：本地 LLM 对话、语音转写、OCR、离线翻译（本地 Hy-MT3 / LMT-60 模型）与音视频/字幕下载。安装 `python backend/scripts/install.py`，启动 `python backend/app.py`。
 - **配套练习与体验**——把整理的页面和卷轴推送到 [vocabradar.com](https://vocabradar.com)，进行复习与练习。
 
 ## 截图
@@ -52,7 +52,10 @@ VocabRadar 是 Chrome / Edge / Firefox 的浏览器扩展。它扫描你正在�
   [`vocabradar/WordTranslation`](https://huggingface.co/datasets/vocabradar/WordTranslation)：按语言对的 `{word, translations}` 词条包，按需下载并校验完整性；内置英中包作为离线兜底。
 - **相关词汇**——来自 Hugging Face 数据集
   [`vocabradar/WordEmbedding`](https://huggingface.co/datasets/vocabradar/WordEmbedding)：int8 词向量，用于按语义相似度排序近邻词。近邻计算在本机完成，不上传任何内容。
-- **翻译**——在线渠道、Chrome 内置 Translator API、你自己配置的 AI 接口，或可选的本地配套程序（本地 Hy-MT2 / LMT-60 模型，离线）；每次只发送你主动查询的文本。
+- **注音**——来自 Hugging Face 数据集
+  [`vocabradar/VocabPhoneticMap`](https://huggingface.co/datasets/vocabradar/VocabPhoneticMap)：按语言的「单词→读音」查表（国际音标、汉语拼音、日语片假名、韩语罗马字），只按需下载你正在学习的语言，使用前校验完整性（SHA-256）。多读音全部列出；查过的读音缓存在本机，不上传任何内容。
+- **主动查询**——当你主动查词（悬浮卡、点击、右键或侧栏查询框）时，扩展会先请求**你自己配置的** AI 接口获取释义和音标，失败再回退本地词典/数据集；结果缓存在本地词典。后台高亮与自动注释不会调用 AI 接口。
+- **翻译**——在线渠道、Chrome 内置 Translator API、你自己配置的 AI 接口，或可选的本地配套程序（本地 Hy-MT3 / LMT-60 模型，离线）；每次只发送你主动查询的文本。
 
 
 ## 隐私

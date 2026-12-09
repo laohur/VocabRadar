@@ -7,7 +7,7 @@
 //   JSON 下二进制类型丢失：实测 ArrayBuffer → 空对象 {}（byteLength=undefined，
 //   wordfreq 词频"压缩大小: NaN"根因）。故 SW 经消息回传二进制一律先转 base64
 //   字符串（JSON 100% 安全），页面端经本文件解码。
-//   受影响通道：WF_FETCH / KURO_FETCH / FETCH_AUDIO / FETCH_AUDIO_RANGE。
+//   受影响通道：WF_FETCH / FETCH_AUDIO / FETCH_AUDIO_RANGE。
 // ============================================================
 
 /**

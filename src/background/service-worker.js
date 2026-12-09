@@ -10,7 +10,7 @@
 //   sw/ocr.js            图片入口缩放 + OCR 引擎分流（本地后端专门 OCR / LLM 视觉）
 //   sw/asr.js            分片/整段在线转写
 //   sw/parse-material.js PARSE_MATERIAL 分流（link/image/asr/document/llm/translation）
-//   sw/backend.js        网络代理（字幕 / ASR 任务 / 词典 / 正文 / kuromoji）
+//   sw/backend.js        网络代理（字幕 / ASR 任务 / 词典 / 正文）
 //   sw/auth.js           账号通道（网站 auth-handoff 交接 / auth-ping / 断开 + GoTrue 续签；不计登录奖）
 //   sw/wf.js             wordfreq 拉取与校验 + 7天更新轮询（alarm 监听）
 //   sw/menu.js           右键菜单重建与点击分发（顶层幂等注册）

@@ -777,7 +777,7 @@ export async function updateSubtitles(subtitles, opts = {}) {
   await rerender();
   // 词典冷装载期（最长十几秒）lookup 全 null → 全部词判表外被滤 → 无注释，而侧栏
   //   无 text-hint 那样的就绪重扫钩子，词典装好后永不恢复。修法：渲染后武装双钩子——
-  //   ranks 先行重渲染（补词频口径），整词典就绪再重渲染（补 lemma/tags/真表外）；
+  //   ranks 先行重渲染（补词频口径），整词典就绪再重渲染（补 tags/真表外）；
   //   rerenderPanelOnly 自带清注释缓存+清 seen+遍历全部 slot 重查，即可产出注释。
   //   词典已就绪则无需武装；装载失败 resolve null 时空转一轮无害（与现状一致）。
   //   2026-10-05：武装块提出为 armDictReadyRerender（语言切换监听复用，见其定义处）。

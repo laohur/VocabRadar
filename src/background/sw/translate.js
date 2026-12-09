@@ -259,22 +259,13 @@ export async function handleBridgeTranslation(payload) {
 
   // ① 词典缓存直读（translationLang 校验语言对 + targetScriptOk 校验文字系统，
   //   存量脏缓存（中文释义写成任意 translationLang）在此自动失效走在线重翻；
-  //   原形回退：屈折词借原形缓存）
+  //   第591次：词形还原移除后不再做原形回退）
   try {
     const rec = await getWord(src, word);
     // 第573次：缓存命中同口径过失控检测（退化复读串不直供网站）
     if (rec && rec.translation && rec.translationLang === tgt && targetScriptOk(rec.translation, tgt)
         && !isRunawayText(rec.translation, word)) {
       return { ok: true, text: cleanDictEntry(rec.translation), channel: '缓存' };
-    }
-    if (rec && rec.lemma && rec.lemma !== word.toLowerCase()) {
-      const lem = await getWord(src, rec.lemma);
-      if (lem && lem.translation && lem.translationLang === tgt && targetScriptOk(lem.translation, tgt)
-          && !isRunawayText(lem.translation, rec.lemma)) {
-        const t = cleanDictEntry(lem.translation);
-        await updateFields(src, word, { translation: t, translationLang: tgt }); // 回写原词，下次直接命中
-        return { ok: true, text: t, channel: '缓存(原形:' + rec.lemma + ')' };
-      }
     }
   } catch (_) { /* 缓存读失败不阻断，走在线快渠道 */ }
 

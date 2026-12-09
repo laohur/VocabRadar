@@ -4,8 +4,8 @@
 // 拆分日期：2026-08-28
 // 内容：词典缓存读写（getWordCached/setWordCached）、翻译请求优先级队列
 //   （_pendingMap 同词去重 + 高/低优先级串行队列）、translate 主入口（原导出）、
-//   _translateInternal 渠道串联（缓存 -> 内置 Translator -> SW 在线 -> 原形回退，
-//   含失败根因汇总日志）、translateWithLemma（原形回退全渠道重试）。
+//   _translateInternal 渠道串联（缓存 -> 内置 Translator -> SW 在线 -> LLM，
+//   含失败根因汇总日志）。第597次：原形回退（translateWithLemma）随词形功能删除。
 //   同时作为目录统一出口 re-export：getLastTranslateChannel/getMeaningLang
 //   （shared.js）与 getAvailability（builtin-translator.js）；
 //   门面 src/lib/translator.js 经本文件 re-export，符号名不变、引用方零改动。
@@ -15,10 +15,6 @@ import { getWord as dbGetWord, updateFields as dbUpdateFields } from '../word-db
 // 反思（2026-08-12）：统一词典迁移--从 word-cache.js（chrome.storage.local 100分桶）
 //   迁移到 word-db.js（IndexedDB 统一存储），实现翻译缓存跨网站共享。
 //   word-db.js 在 content script 中通过 chrome.runtime.sendMessage 转发给 SW 操作 IDB。
-import { lookup as dictLookup } from '../dictionary.js';
-// 反思（2026-08-06）：用户要求"options实在查不出来,就用原形去查"。
-//   翻译失败时用词形还原原形（lemma）重试，如 running->run, boxes->box。
-//   dictionary.js 的 lookup 返回 lemma 字段（词形还原原形）。
 import { cleanDictEntry } from '../dict-clean.js';
 // 反思（2026-08-16 第六十六次）：释义清洗（去除"原形(释义)的屈折说明"夹杂），
 //   读缓存（旧脏数据）与写缓存（新渠道结果）都过一遍，保证统一词典内释义干净。
@@ -96,8 +92,7 @@ const DEFAULT_TRANS_CHANNELS = { llm: false, backend: false, builtin: true, baid
 // 第二百一十九次：LLM 缺省不选，其余缺省启用。第447次：backend 同为缺省不选——
 //   storage 里的旧表没有 backend 键，必须与缺省表合并后再判
 //   （直接拿旧表判 `!== false` 会让未升级用户默认全开）。
-// 第447次·修正历史瑕疵：原形回退 translateWithLemma 此前不传 channels——SW 的 chGate
-//   缺省全开，用户取消勾选的渠道在回退路径照样被调，本次补传，backend 缺省不选同受其约束。
+
 // 第514次：对外导出——OCR 整段翻译等绕过 translate() 直发 TRANSLATE_TEXT 的调用方
 //   （vs/ocr.js）须同口径传渠道勾选表（缺省表合并后 backend/llm/mymemory 缺省不选）。
 export function curTransChannels() {
@@ -132,7 +127,7 @@ async function getWordCached(src, tgt, word) {
 /**
  * 写入翻译缓存到统一词典
  * 反思（2026-08-12）：替代 word-cache.js 的 setWordCached。
- *   用 updateFields 部分更新，不影响同词的 rank/lemma/tags/phonetic 字段。
+ *   用 updateFields 部分更新，不影响同词的 rank/tags/phonetic 字段。
  * @param {string} src 源语言
  * @param {string} tgt 目标语言
  * @param {string} word 小写单词
@@ -262,7 +257,6 @@ async function _translateInternal(word) {
   let stepCache = '未命中';   // 缓存：命中 / 未命中
   let stepBuiltin = '未尝试'; // 浏览器内置翻译：成功 / 失败原因
   let stepOnline = '未尝试';  // 在线渠道：成功(渠道) / 失败原因 / SW未响应
-  let stepLemma = '未尝试';   // 原形回退：成功 / 失败原因 / 无原形
   let stepLlm = '未尝试';   // 第二百一十六次：LLM 渠道（文本）
 
   // 1. 本地缓存（统一词典 word-db translation 字段）命中
@@ -403,51 +397,7 @@ async function _translateInternal(word) {
     return result;
   }
 
-  // 5. 原形回退（2026-08-06）：所有渠道都翻译失败时，尝试用词形还原原形重试
-  //   用户要求"options实在查不出来,就用原形去查"。
-  //   如 running->run, boxes->box, went->go。
-  //   仅当 lemma 存在且与原词不同时重试，避免无限递归。
-  // 反思（2026-08-17 第七十二次补充）：不再逐词调 loadDictionary()--
-  //   词典仅由 startHint 一处 await loadDictionary() 加载（singleton）。
-  try {
-    const entry = dictLookup(word);
-    const lemma = entry && entry.lemma ? entry.lemma : null;
-    if (lemma && lemma.toLowerCase() !== word.toLowerCase()) {
-      // 2026-09-08 第二百四十次（日志降噪，用户批复）：删原形回退三处逐词日志
-      //   （回退过程/缓存命中/成功，状态已由 stepLemma 记录），控制台不再刷屏
-      // 查 lemma 的缓存
-      const lemmaCached = await getWordCached(transState.learnLang, transState.meaningLang, lemma);
-      // 第573次：lemma 缓存命中同主缓存口径过失控检测
-      if (lemmaCached !== null && !isRunawayText(lemmaCached, lemma)) {
-        // lemma 缓存命中，写入原词缓存并返回
-        const lemmaClean = cleanDictEntry(lemmaCached);
-        await setWordCached(transState.learnLang, transState.meaningLang, word, lemmaClean);
-        stepLemma = '缓存命中(' + lemma + ')';
-        _setLastChannel('原形回退:缓存');
-        return lemmaClean;
-      }
-      // 用 lemma 重新走所有渠道（Translator API + 在线）；第461次：传 builtinFb 收集
-      //   lemma 自己被拒的内置结果（原词与 lemma 的候选都留作缺口兜底）
-      const lemmaResult = await translateWithLemma(lemma, builtinFb);
-      if (lemmaResult) {
-        // 写入原词和 lemma 的缓存
-        const lemmaClean = cleanDictEntry(lemmaResult);
-        await setWordCached(transState.learnLang, transState.meaningLang, word, lemmaClean);
-        await setWordCached(transState.learnLang, transState.meaningLang, lemma, lemmaClean);
-        stepLemma = '渠道成功(' + lemma + ')';
-        _setLastChannel('原形回退:' + (getLastTranslateChannel() || ''));
-        return lemmaClean;
-      }
-      stepLemma = '渠道失败(' + lemma + ')';
-    } else {
-      stepLemma = '无原形(' + String(lemma || 'null') + ')';
-    }
-  } catch (e) {
-    stepLemma = '异常: ' + String(e && e.message || e);
-    console.warn(`[VocabRadar][translator][${_ts()}] 原形回退失败:`, e);
-  }
-
-  // 6. 缺口兜底（第461次，用户裁定「若有缺口必然调用浏览器内置」——内置本地推理、
+  // 5. 缺口兜底（第461次，用户裁定「若有缺口必然调用浏览器内置」——内置本地推理、
   //   无网络配额，可充分优先利用）：在线/LLM/原形全败后，内置若曾产出非空结果
   //   （同形或文字系统不符被拒、存于 builtinFb.text）直接回收；若一次都没产出
   //   （当时未就绪/超时），此处必然再调一次（本地、无第三方限流；Firefox 无
@@ -481,71 +431,8 @@ async function _translateInternal(word) {
 
   // 反思（2026-08-13 第四十九次）：用户要求"instantly 翻译失败的根因要查清"。
   //   返回 null 前输出各步骤汇总，一条日志定位根因（错误信息，不依赖 _debug）。
-  console.warn(`[VocabRadar][translator][${_ts()}] 翻译失败根因 "${word}" -> 缓存=${stepCache} | 内置API=${stepBuiltin} | 在线=${stepOnline} | LLM=${stepLlm} | 原形回退=${stepLemma}`);
+  console.warn(`[VocabRadar][translator][${_ts()}] 翻译失败根因 "${word}" -> 缓存=${stepCache} | 内置API=${stepBuiltin} | 在线=${stepOnline} | LLM=${stepLlm}`);
   return null;
-}
-
-/**
- * 用指定词走所有翻译渠道（Translator API + 在线），不递归原形回退
- * 供 translate 函数的原形回退逻辑调用，避免无限递归
- * @param {string} word
- * @param {{text:string|null}} [fb] 第461次：缺口兜底候选收集器——lemma 被拒的内置
- *   结果写入 fb.text（仅首个非空候选，调用方在线全败时回收）
- * @returns {Promise<string|null>}
- */
-async function translateWithLemma(word, fb) {
-  // 渠道 1：Translator API
-  let result = null;
-  let lemmaPrior = null;   // 第460次：lemma 的 builtin 同形先验票（随消息下传 SW）
-  try {
-    const translator = await getTranslator();
-    if (translator) {
-      // 反思（2026-08-12）：lemma 翻译也加 10 秒超时
-      const translated = await withTimeout(translator.translate(word), 10000, 'Translator.translate(lemma)');
-      if (translated && translated.trim()) {
-        const trimmed = translated.trim();
-        if (transState.learnLang !== transState.meaningLang &&
-            trimmed.toLowerCase() === word.trim().toLowerCase()) {
-          lemmaPrior = { text: trimmed, channel: '浏览器内置' };
-          if (fb && !fb.text) fb.text = trimmed;   // 第461次：缺口兜底候选
-          log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] lemma "${word}" 返回原文，记先验票待印证`);
-        } else if (transState.learnLang !== transState.meaningLang && !targetScriptOk(trimmed, transState.meaningLang)) {
-          if (fb && !fb.text) fb.text = trimmed;   // 第461次：缺口兜底候选
-          log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] lemma "${word}"->"${trimmed}" 不含目标文字`);
-        } else if (isRunawayText(trimmed, word)) {
-          // 第573次：lemma 内置渠道失控输出判废（不进 fb 兜底候选，同主渠道口径）
-          log(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] lemma "${word}"->"${trimmed.slice(0, 40)}" 输出失控`);
-        } else {
-          result = cleanDictEntry(trimmed);
-          _setLastChannel('浏览器内置翻译');
-          // 2026-09-08 第二百四十次（日志降噪，用户批复）：删逐词成功日志（同前）
-        }
-      }
-    }
-  } catch (e) {
-    console.warn(`[VocabRadar][translator][${_ts()}] 渠道[浏览器内置翻译] lemma 翻译 "${word}" 失败:`, e);
-  }
-  // 渠道 2：在线
-  if (!result) {
-    try {
-      const resp = await sendMessage({
-        type: 'TRANSLATE_TEXT',
-        word,
-        source: transState.learnLang,
-        target: transState.meaningLang,
-        channels: curTransChannels(),   // 第447次：补传勾选状态（此前不传=SW 全渠道缺省开）
-        prior: lemmaPrior               // 第460次：builtin 同形先验票
-      });
-      if (resp && resp.ok && resp.text) {
-        result = cleanDictEntry(resp.text.trim());
-        _setLastChannel('在线:' + resp.channel);
-        // 2026-09-08 第二百四十次（日志降噪，用户批复）：删逐词成功日志（同前）
-      }
-    } catch (e) {
-      console.warn(`[VocabRadar][translator][${_ts()}] 渠道[在线翻译] lemma 翻译 "${word}" 异常:`, e);
-    }
-  }
-  return result;
 }
 
 // === 目录统一出口：re-export 其余原导出符号（符号名不变） ===

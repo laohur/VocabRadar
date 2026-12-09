@@ -39,7 +39,7 @@
 export { updateColors, applyTextStyleClass, refreshAnnExtraCss } from './th/core.js';
 
 // 右键查词面板（来源：th/panel.js）
-// 必须动态转发而非静态 re-export：panel.js 连带 dictionary/translator/lemmatizer/
+// 必须动态转发而非静态 re-export：panel.js 连带 dictionary/translator/
 //   phonetics/chat 等重依赖，静态引入会把整串拖进启动模块图，抵消 scan.js 惰性化收益。
 //   （原 showOcrResultPanel/ocrVideoFrame 转发已随 OCR 结果面板拆除——OCR 结果
 //     改写入字幕轨道，见 vs/ocr.js → appendASRSubtitle。）

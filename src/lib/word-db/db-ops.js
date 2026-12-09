@@ -2,7 +2,7 @@
 // 文件职责：IndexedDB 打开/事务/游标读写原语（src/lib/word-db/db-ops.js）
 // 来源：拆分自 src/lib/word-db.js（ES Modules 模块化拆分）
 // 拆分日期：2026-08-28
-// 含：库/表常量（beaver-dict：words 旧表 + 五张属性分表 + meta + dictCache）、
+// 含：库/表常量（beaver-dict：words 旧表 + 四张属性分表 + meta + dictCache）、
 //   IDB 连接单例 _dbPromise（与 getDB 同模块，唯一属主，绝不复制两份）、
 //   全部 idbXxx 底层读写（含 idbGetLangProjection 投影整表扫描与 dictCache
 //   读-合并-写 idbDictGet/idbDictMerge）。仅 SW 上下文实际执行（getDB 内
@@ -16,9 +16,6 @@ import { makeKey, splitKey } from './key-utils.js';
 const DB_NAME = 'beaver-dict';
 // 第一百一十九次（用户裁定）：统一词典改分拆词典--每类属性一张小表，天然可整体
 // 序列化/按需装载；words 旧表保留只读（一次性迁移数据到分表后不再写入）。
-// 第515次：DB_VERSION 4（用户裁定"词频表中的装入内存，找不到的找索引"方案）--新增
-//   d_lform 词形还原行存储——词频表命中的词形驻内存热集，未命中走本表索引，
-//   不再整表进内存（diverse-lemmas 约 13.9 万词级，fi/pl 达 350 万词级）。
 // 第561次：DB_VERSION 5--①d_rel 相关词汇行（WordEmbedding 向量近邻计算结果，
 //   词频重建后可重算的派生字段，故并入 SPLIT_STORES 随 clearByLang 一并清）；
 //   ②rawfiles 原始文件库（站点翻译包/近邻表下载原件，
@@ -30,24 +27,20 @@ const DB_NAME = 'beaver-dict';
 //   键 `asr|<videoKey>`/`ocr|<videoKey>`，记录 {k,kind,vid,v,ts}；30 天过期 + 条数
 //   上限淘汰，管理方 sw/sub-cache.js）。迁出 chrome.storage.local（第584次用户日志诊断：
 //   asr_cache_*/ocr_cache_* 无淘汰塞满 10MB 配额，quota 写失败 + 单键读取 44s 病态化）。
-const DB_VERSION = 7;
+// 第597次：DB_VERSION 8--彻底移除词形还原功能。删除 d_lemma（词典 lemma 字段分表）与
+//   d_lform（词形行存储）两张表；旧库升级时 deleteObjectStore 清理，全新库不再创建。
+const DB_VERSION = 8;
 const STORE_NAME = 'words'; // 旧统一表：仅迁移读取用
 // 分拆存储：k=`${lang}|${word_lower}`，均带 by-lang 索引
 const S_RANK = 'd_rank';
 const S_TAGS = 'd_tags';
-const S_LEMMA = 'd_lemma';
 const S_TRANS = 'd_trans';
 const S_PHON = 'd_phon';
 // 第561次：相关词汇行（WordEmbedding 向量近邻，v="w1,w2,w3,w4,w5" 逗号定稿串）。
 //   派生字段（可由向量包重算），随 clearByLang 清、重建后按需重算。
 const S_REL = 'd_rel';
 const S_META = 'meta'; // keyPath 'lang'：{lang, built:true} 构建完成标记
-const SPLIT_STORES = [S_RANK, S_TAGS, S_LEMMA, S_TRANS, S_PHON, S_REL];
-// 词形还原行存储（DB_VERSION 4 新增）：{k:`${lang}|${form_lower}`, lang, v:lemma小写}
-//   - by-lang：分语言计数/清库；
-//   - by-lang-v 复合索引 ['lang','v']：同族反查（有哪些词形还原到该 lemma）。
-//   注意：与 d_lemma（词典词条的 lemma 字段，投影用）是两回事，绝不合并。
-const S_LFORM = 'd_lform';
+const SPLIT_STORES = [S_RANK, S_TAGS, S_TRANS, S_PHON, S_REL];
 // 原始文件库（DB_VERSION 5 新增）：站点/数据集下载原件（可复取缓存，非词典字段）
 //   key=`wt|<learn>_<meaning>`（WordTranslation jsonl.gz）/ `emb|<lang>`（WordEmbedding
 //   词表+向量）。记录 = {k, kind:'wt'|'emb', gz?|vec?|words?, sha256, bytes, ts(下载时间戳，
@@ -69,6 +62,7 @@ const S_SENT = 's_sent';
 const S_SUB = 'sub_cache';
 
 // 词典整表缓存 store：key=lang，值={lang, version, words:[按频率降序], time}
+// 第597次：词形字段（lemmas/ambiguity/rawTs/lemmasRowCount）随功能移除，旧记录残留字段不再读取。
 // 反思（2026-08-13 第五十一次）：用户要求"刷新页面后应从词典加载，只有词典之外的单词才需要重新构建"。
 //   wordfreq 每次页面刷新都重新 fetch+解压+msgpack+构建 Map（英文 5 万+ 词），
 //   将解码后的单词数组缓存到 IDB，刷新后直接构建 Map（rank=index+1）。
@@ -110,11 +104,9 @@ function getDB() {
         if (!db.objectStoreNames.contains(S_META)) {
           db.createObjectStore(S_META, { keyPath: 'lang' });
         }
-        // DB_VERSION 4：词形还原行存储 d_lform（旧库升级时创建）
-        if (!db.objectStoreNames.contains(S_LFORM)) {
-          const lf = db.createObjectStore(S_LFORM, { keyPath: 'k' });
-          lf.createIndex('by-lang', 'lang', { unique: false });
-          lf.createIndex('by-lang-v', ['lang', 'v'], { unique: false });
+        // DB_VERSION 8：彻底移除词形还原功能——旧库升级时删除 d_lemma/d_lform 两张表
+        for (const dead of ['d_lemma', 'd_lform']) {
+          if (db.objectStoreNames.contains(dead)) db.deleteObjectStore(dead);
         }
         // DB_VERSION 5：相关词汇行 d_rel（SPLIT_STORES 循环已建表+by-lang）；
         //   rawfiles 原始文件库；d_trans 增 by-lang-tlang 复合索引（旧库升级时补建）。
@@ -150,7 +142,7 @@ function getDB() {
   return _dbPromise;
 }
 
-/** 单事务读六张分表并组装旧版记录形状（字段缺失语义与旧版一致：存在才带出） */
+/** 单事务读五张分表并组装旧版记录形状（字段缺失语义与旧版一致：存在才带出） */
 export async function idbGet(key) {
   const db = await getDB();
   const p = splitKey(key);
@@ -159,28 +151,37 @@ export async function idbGet(key) {
   const out = await new Promise((resolve, reject) => {
     const tx = db.transaction(SPLIT_STORES, 'readonly');
     const g = (s) => tx.objectStore(s).get(k);
-    const rqR = g(S_RANK), rqT = g(S_TAGS), rqL = g(S_LEMMA), rqTr = g(S_TRANS), rqP = g(S_PHON), rqRel = g(S_REL);
+    const rqR = g(S_RANK), rqT = g(S_TAGS), rqTr = g(S_TRANS), rqP = g(S_PHON), rqRel = g(S_REL);
     let done = 0;
     const rec = { key, lang: p.lang, word: p.word };
     const finish = () => {
       if (rqR.result && typeof rqR.result.v === 'number') rec.rank = rqR.result.v;
       if (rqT.result && Array.isArray(rqT.result.v)) rec.tags = rqT.result.v;
-      if (rqL.result && typeof rqL.result.v === 'string') rec.lemma = rqL.result.v;
       if (rqTr.result && typeof rqTr.result.v === 'string') {
         rec.translation = rqTr.result.v;
         rec.translationLang = rqTr.result.tlang || null;
+        if (typeof rqTr.result.src === 'string') rec.translationSrc = rqTr.result.src;
+        if (typeof rqTr.result.lver === 'number') rec.llmLookupVer = rqTr.result.lver;
+        if (typeof rqTr.result.llang === 'string') rec.llmLookupLang = rqTr.result.llang;
+        if (typeof rqTr.result.lat === 'number') rec.llmLookupAt = rqTr.result.lat;
       }
-      if (rqP.result && typeof rqP.result.v === 'string') rec.phonetic = rqP.result.v;
+      if (rqP.result && typeof rqP.result.v === 'string') {
+        rec.phonetic = rqP.result.v;
+        // 第613次：phoneticV/phoneticSrc 此前只写不读（idbUpdate 把这两个字段丢了，
+        //   导致 getCachedPhonetic 的版本校验恒 miss）。随本字段落库 + 读回修复。
+        if (typeof rqP.result.ver === 'number') rec.phoneticV = rqP.result.ver;
+        if (typeof rqP.result.src === 'string') rec.phoneticSrc = rqP.result.src;
+      }
       if (rqRel.result && typeof rqRel.result.v === 'string') rec.related = rqRel.result.v;
       resolve(rec);
     };
-    [rqR, rqT, rqL, rqTr, rqP, rqRel].forEach((rq) => {
-      rq.onsuccess = () => { if (++done === 6) finish(); };
+    [rqR, rqT, rqTr, rqP, rqRel].forEach((rq) => {
+      rq.onsuccess = () => { if (++done === 5) finish(); };
       rq.onerror = () => reject(rq.error);
     });
   });
   // 无任何属性：视为不存在（与旧语义一致）
-  const hasAny = ('rank' in out) || ('tags' in out) || ('lemma' in out) || ('translation' in out) || ('phonetic' in out) || ('related' in out);
+  const hasAny = ('rank' in out) || ('tags' in out) || ('translation' in out) || ('phonetic' in out) || ('related' in out);
   return hasAny ? out : null;
 }
 
@@ -204,14 +205,23 @@ export async function idbGetBatch(keys) {
           if (r) {
             if (si === 0 && typeof r.v === 'number') rec.rank = r.v;
             if (si === 1 && Array.isArray(r.v)) rec.tags = r.v;
-            if (si === 2 && typeof r.v === 'string') rec.lemma = r.v;
-            if (si === 3 && typeof r.v === 'string') { rec.translation = r.v; rec.translationLang = r.tlang || null; }
-            if (si === 4 && typeof r.v === 'string') rec.phonetic = r.v;
-            if (si === 5 && typeof r.v === 'string') rec.related = r.v;   // 第561次：d_rel 相关词汇（SPLIT_STORES 末位）
+            if (si === 2 && typeof r.v === 'string') {
+              rec.translation = r.v; rec.translationLang = r.tlang || null;
+              if (typeof r.src === 'string') rec.translationSrc = r.src;
+              if (typeof r.lver === 'number') rec.llmLookupVer = r.lver;
+              if (typeof r.llang === 'string') rec.llmLookupLang = r.llang;
+              if (typeof r.lat === 'number') rec.llmLookupAt = r.lat;
+            }
+            if (si === 3 && typeof r.v === 'string') {
+              rec.phonetic = r.v;
+              if (typeof r.ver === 'number') rec.phoneticV = r.ver;
+              if (typeof r.src === 'string') rec.phoneticSrc = r.src;
+            }
+            if (si === 4 && typeof r.v === 'string') rec.related = r.v;   // 第561次：d_rel 相关词汇（SPLIT_STORES 末位）
           }
           if (++got === SPLIT_STORES.length && --pending === 0) {
             for (const o of results) {
-              if (o && !('rank' in o) && !('tags' in o) && !('lemma' in o) && !('translation' in o) && !('phonetic' in o) && !('related' in o)) {
+              if (o && !('rank' in o) && !('tags' in o) && !('translation' in o) && !('phonetic' in o) && !('related' in o)) {
                 // 全空：置 null（不存在）
                 results[results.indexOf(o)] = null;
               }
@@ -234,9 +244,17 @@ export async function idbPut(record) {
     const w = (s, v, extra) => { if (v !== undefined) tx.objectStore(s).put(Object.assign({ k: record.key, lang: p.lang, v }, extra || {})); };
     if (typeof record.rank === 'number') w(S_RANK, record.rank);
     if (Array.isArray(record.tags)) w(S_TAGS, record.tags);
-    if (typeof record.lemma === 'string') w(S_LEMMA, record.lemma);
-    if (typeof record.translation === 'string') w(S_TRANS, record.translation, { tlang: record.translationLang || null });
-    if (typeof record.phonetic === 'string') w(S_PHON, record.phonetic);
+    if (typeof record.translation === 'string') w(S_TRANS, record.translation, {
+      tlang: record.translationLang || null,
+      src: record.translationSrc || null,
+      lver: Number.isFinite(record.llmLookupVer) ? record.llmLookupVer : null,
+      llang: record.llmLookupLang || null,
+      lat: Number.isFinite(record.llmLookupAt) ? record.llmLookupAt : null
+    });
+    if (typeof record.phonetic === 'string') w(S_PHON, record.phonetic, {
+      ver: Number.isFinite(record.phoneticV) ? record.phoneticV : null,
+      src: record.phoneticSrc || null
+    });
     if (typeof record.related === 'string') w(S_REL, record.related);   // 第561次：相关词汇定稿串
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -252,9 +270,17 @@ export async function idbUpdate(key, patch) {
     const w = (s, v, extra) => { if (v !== undefined) tx.objectStore(s).put(Object.assign({ k: key, lang: p.lang, v }, extra || {})); };
     if ('rank' in patch) w(S_RANK, typeof patch.rank === 'number' ? patch.rank : undefined);
     if ('tags' in patch) w(S_TAGS, Array.isArray(patch.tags) ? patch.tags : undefined);
-    if ('lemma' in patch) w(S_LEMMA, typeof patch.lemma === 'string' ? patch.lemma : undefined);
-    if ('translation' in patch) w(S_TRANS, typeof patch.translation === 'string' ? patch.translation : undefined, { tlang: patch.translationLang || null });
-    if ('phonetic' in patch) w(S_PHON, typeof patch.phonetic === 'string' ? patch.phonetic : undefined);
+    if ('translation' in patch) w(S_TRANS, typeof patch.translation === 'string' ? patch.translation : undefined, {
+      tlang: patch.translationLang || null,
+      src: patch.translationSrc || null,
+      lver: Number.isFinite(patch.llmLookupVer) ? patch.llmLookupVer : null,
+      llang: patch.llmLookupLang || null,
+      lat: Number.isFinite(patch.llmLookupAt) ? patch.llmLookupAt : null
+    });
+    if ('phonetic' in patch) w(S_PHON, typeof patch.phonetic === 'string' ? patch.phonetic : undefined, {
+      ver: Number.isFinite(patch.phoneticV) ? patch.phoneticV : null,
+      src: patch.phoneticSrc || null
+    });
     if ('related' in patch) w(S_REL, typeof patch.related === 'string' ? patch.related : undefined);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -286,18 +312,15 @@ export async function idbClearByLang(lang) {
 export async function idbClearAll() {
   const db = await getDB();
   // 第367次：清理范围补全——原仅清 [分表+meta]，漏两处可复取缓存：
-  //   1. DICT_CACHE_STORE：词频整表 + diverse-lemmas 词形还原数据（53次并入本 store，
-  //      vendor storage.js 的独立 'diverse-lemmas' 库在扩展中从未使用，清这里即彻底）；
+  //   1. DICT_CACHE_STORE：词频整表（53次并入本 store）；
   //   2. STORE_NAME（旧 words 统一表）：第119次拆表后只读迁移残留，一并清空。
   //   均为可复取缓存（版本变更后重拉重建）；用户数据（My Words/设定）在 storage.local，不受影响。
-  //   d_lform（词形行，DB_VERSION 4）一并纳入：同样是可复取缓存。
   //   rawfiles（HF 数据集原始文件，DB_VERSION 5）一并纳入：同样是可复取缓存（30 天
   //   过期语义由下载时间戳保证，清后下次使用自然重拉）。
   //   s_sent（句翻译缓存，DB_VERSION 6）一并纳入：可复取缓存，清后翻译自然重建。
-  //   反向注意：idbClearByLang 不清 d_lform/rawfiles/s_sent——词形数据与原始文件属词典
-  //   源数据，词典按语言重建后仍需保留（与 dictCache.lemmas 今日行为一致）；句翻译
-  //   键自带语言对，跨语言重建互不干扰。
-  for (const s of [...SPLIT_STORES, S_META, DICT_CACHE_STORE, STORE_NAME, S_LFORM, S_RAW, S_SENT]) {
+  //   反向注意：idbClearByLang 不清 rawfiles/s_sent——原始文件属词典源数据，词典按语言
+  //   重建后仍需保留；句翻译键自带语言对，跨语言重建互不干扰。
+  for (const s of [...SPLIT_STORES, S_META, DICT_CACHE_STORE, STORE_NAME, S_RAW, S_SENT]) {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(s, 'readwrite');
       const rq = tx.objectStore(s).clear();
@@ -631,22 +654,21 @@ export async function idbGetLangProjection(lang, tOut) {
   //   需定位连接打开/各表 getAll/meta 各占多少。查看：window.__beaverIdbTiming（实时引用）。
   // 2026-10-13：SW 无 window，计时改支持 tOut 出参对象（sw-channel 取数链路分段计时用）；
   //   不传时维持写 window.__beaverIdbTiming 的旧行为（CS 直连降级路径）。
-  const _it = tOut || { open: 0, ranks: 0, tags: 0, lemmas: 0, meta: 0, rankRows: 0, tagRows: 0, lemmaRows: 0 };
+  const _it = tOut || { open: 0, ranks: 0, tags: 0, meta: 0, rankRows: 0, tagRows: 0 };
   if (!tOut && typeof window !== 'undefined') window.__beaverIdbTiming = _it;
   let _t0 = performance.now();
   const db = await getDB();
   _it.open = Math.round(performance.now() - _t0);
   const ranks = {};
   const tags = {};
-  const lemmas = {};
   let built = false;
   // 第一百八十七次·性能修复（用户实测 learn.microsoft.com：词典就绪 17093ms＝DCL 后 14.9s）。
   //   旧实现两处硬伤：
   //     ① 用 index('by-lang').openCursor 逐条 cur.continue()——英文约 5 万词条即 5 万次
   //        事件循环回调往返，单表就要几百毫秒到一秒（sw-channel.js 注释亦自承 ~0.9s）；
-  //     ② d_rank/d_tags/d_lemma 三张表是 await 串行，三次全表扫描时间直接相加。
+  //     ② d_rank/d_tags 两张表是 await 串行，两次全表扫描时间直接相加。
   //   改为 index('by-lang').getAll(only(lang)) 一次取回该语言全部记录（IDB 内部批量出栈，
-  //   无逐条回调），并三表 Promise.all 并行（三个独立 readonly 事务互不冲突）。
+  //   无逐条回调），并两表 Promise.all 并行（两个独立 readonly 事务互不冲突）。
   //   返回结构与语义完全不变（仍经 splitKey 从 k 还原 word）。
   // 第三百四十三次·整投影静默异常显性化（用户实测「整投影缺失」×3 而 ranks 三次全成）：
   //   ranks 直扫 built=true 证明 meta('en').built 为真；整投影与 ranks 共用同一 readMetaFor
@@ -697,13 +719,7 @@ export async function idbGetLangProjection(lang, tOut) {
         const p = splitKey(r.k);
         if (p) tags[p.word] = r.v;
       }
-    }, 'tags'),
-    readSplitAll(S_LEMMA, (r) => {
-      if (r.v) {
-        const p = splitKey(r.k);
-        if (p) lemmas[p.word] = r.v;
-      }
-    }, 'lemmas')
+    }, 'tags')
   ]);
   // 第一百四十次：读 meta（built 标记 + expected 实际值）
   _t0 = performance.now();   // 第一百九十次：meta 段计时
@@ -716,7 +732,7 @@ export async function idbGetLangProjection(lang, tOut) {
   const metaDataVersion = (meta && Number.isFinite(meta.dataVersion)) ? meta.dataVersion : 0;
   // 带出实际值--ranksCount=库内实数，expected=构建时记录的实际词条数。
   // 第三百四十三次：_partial=true 表示有分表读取失败被降级为空段（消费方据此禁落盘缓存）。
-  return { built, ranks, tags, lemmas, ranksCount: Object.keys(ranks).length, expected: metaExpected, dataVersion: metaDataVersion, _partial };
+  return { built, ranks, tags, ranksCount: Object.keys(ranks).length, expected: metaExpected, dataVersion: metaDataVersion, _partial };
 }
 
 /** 读 meta 表单语言记录（idbGetLangProjection 与 idbGetRanksProjection 共用） */
@@ -757,9 +773,9 @@ export async function idbReadMeta(lang) {
 
 /**
  * 只读 ranks 投影（分阶段投影 Stage 1，首屏高亮只认 rank）
- * 反思（2026-09-04）：整投影含 ranks+tags+lemmas 三表并行扫＋2MB 消息传输，
+ * 反思（2026-09-04）：整投影含 ranks+tags 两表并行扫＋2MB 消息传输，
  *   首屏高亮却只用 rank。拆出 rank-only 快通道：meta＋d_rank 单表一次 getAll，
- *   约整投影 1/3 数据量。tags/lemma 随后走整投影合并。
+ *   约整投影 1/3 数据量。tags 随后走整投影合并。
  * @param {string} lang 语言代码
  * @returns {Promise<{built:boolean,ranks:object,ranksCount:number,expected:number,dataVersion:number}>}
  */
@@ -799,19 +815,14 @@ export async function idbGetRanksProjection(lang, tOut) {
 // === 词典整表缓存（dictCache store） ===
 // 反思（2026-08-13 第五十一次）：wordfreq 解码结果（按频率降序的单词数组）缓存到 IDB，
 //   content script 经消息读写，SW 直接操作。version 用于扩展升级时失效旧缓存。
-// 反思（2026-08-13 第五十三次）：统一词典落地--词形还原数据（diverse-lemmas wordDict/
-//   ambiguityMap）也并入本 store（同一词典记录的一部分），记录结构扩展为：
-//   { lang, version?, words?[], lemmas?{}, ambiguity?, time }
+// 记录结构：{ lang, version?, words?[], time }
 //   - words：wordfreq 单词数组（rank=index+1）
-//   - lemmas：词形还原词典 {word: lemma}（139,070 词级，直接 createLemmatizer 用）
-//   - ambiguity：歧义候选表（可选）
-//   写入改为读-合并-写（idbDictMerge），words 与 lemmas 由不同模块写，互不覆盖。
-//   好处：刷新/换站不再从 CDN 重新下载+组装词形还原数据（旧版存在页面源 IDB，按站隔离）。
+//   写入改为读-合并-写（idbDictMerge），各模块只更新自己负责的字段，互不覆盖。
 
 /**
  * IDB 读取词典整表缓存（仅 SW）
  * @param {string} lang
- * @returns {Promise<{lang:string,version?:string,words?:string[],lemmas?:object,ambiguity?:object|null,time:number}|null>}
+ * @returns {Promise<{lang:string,version?:string,words?:string[],time:number}|null>}
  */
 export async function idbDictGet(lang) {
   const db = await getDB();
@@ -826,10 +837,9 @@ export async function idbDictGet(lang) {
 /**
  * IDB 读-合并-写词典整表缓存（仅 SW）
  * 反思（2026-08-13 第五十三次）：旧版 setDictCache 整体覆盖 {lang,version,words,time}，
- *   若 lemmas 由 lemmatizer 写入后再写 words 会互相清空。改为读-合并-写，
- *   各模块只更新自己负责的字段（words/lemmas），互不干扰。
+ *   改为读-合并-写，各模块只更新自己负责的字段，互不干扰。
  * @param {string} lang
- * @param {object} patch {version?, words?, lemmas?, ambiguity?, time?} 待合并字段
+ * @param {object} patch {version?, words?, time?} 待合并字段
  */
 export async function idbDictMerge(lang, patch) {
   const db = await getDB();
@@ -847,143 +857,4 @@ export async function idbDictMerge(lang, patch) {
       putReq.onsuccess = () => resolve(merged);
     };
   });
-}
-
-// === 词形还原行存储（d_lform，DB_VERSION 4） ===
-// 设计（用户裁定「词频表中的装入内存，找不到的找索引」）：
-//   词形数据常驻形态 = 行（IDB），内存只保留词频表命中的热集与冷词晋升缓存；
-//   diverse-lemmas 整表 blob 仅作下载/迁移期续传凭据与后台分行写入的窗口期服务源，
-//   行写完即清 blob。行是权威，热集是纯缓存（陈旧只影响命中率不影响正确性）。
-
-/**
- * 分块批量写词形行（后台迁移/首次下载落行用，幂等——重复 put 同 k 覆盖）
- * 单事务上限保护：每块 5000 条（与 sw-channel 批量事务同量级），顺序执行。
- * @param {string} lang
- * @param {Array<{word:string,lemma:string}>} entries lemma 由调用方定稿
- * @returns {Promise<number>} 实际写入条数
- */
-export async function idbLformPutBatch(lang, entries) {
-  const db = await getDB();
-  const CH = 5000;
-  let written = 0;
-  for (let i = 0; i < entries.length; i += CH) {
-    const slice = entries.slice(i, i + CH);
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(S_LFORM, 'readwrite');
-      const st = tx.objectStore(S_LFORM);
-      for (const e of slice) {
-        if (!e || !e.word) continue;
-        const v = String(e.lemma == null ? '' : e.lemma).toLowerCase();
-        st.put({ k: makeKey(lang, e.word), lang, v });
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-    written += slice.length;
-  }
-  return written;
-}
-
-/**
- * 单条词形还原查询（热集未命中的冷路径）
- * @param {string} lang
- * @param {string} form 原始词形（key 构造内部自行小写）
- * @returns {Promise<string|null>} lemma 或 null
- */
-export async function idbLformGet(lang, form) {
-  const db = await getDB();
-  const k = makeKey(lang, form);
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(S_LFORM, 'readonly');
-    const rq = tx.objectStore(S_LFORM).get(k);
-    rq.onsuccess = () => resolve(rq.result ? rq.result.v : null);
-    rq.onerror = () => reject(rq.error);
-  });
-}
-
-/**
- * 分语言词形行计数（引导页就绪行分项统计的取数源之一）
- * @param {string} lang
- * @returns {Promise<number>}
- */
-export async function idbLformCount(lang) {
-  const db = await getDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(S_LFORM, 'readonly');
-    const rq = tx.objectStore(S_LFORM).index('by-lang').count(IDBKeyRange.only(lang));
-    rq.onsuccess = () => resolve(rq.result || 0);
-    rq.onerror = () => reject(rq.error);
-  });
-}
-
-/**
- * 同族反查：还原到指定 lemma 的全部词形（复合索引 ['lang','v'] 精确匹配）
- * 行 = 词形全集（热集是行子集），索引查询天然完整，无需扫内存。
- * @param {string} lang
- * @param {string} lemma 目标 lemma（内部小写后匹配，与旧 toLowerCase 比较语义一致）
- * @returns {Promise<Array<string>>} 命中的词形（form）列表
- */
-export async function idbLformFamily(lang, lemma) {
-  const db = await getDB();
-  const target = String(lemma == null ? '' : lemma).toLowerCase();
-  const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction(S_LFORM, 'readonly');
-    const rq = tx.objectStore(S_LFORM).index('by-lang-v')
-      .getAll(IDBKeyRange.only([lang, target]));
-    rq.onsuccess = () => resolve(rq.result || []);
-    rq.onerror = () => reject(rq.error);
-  });
-  const out = [];
-  for (const r of rows) {
-    const p = splitKey(r.k);
-    if (p && p.word) out.push(p.word);
-  }
-  return out;
-}
-
-/**
- * 读取某语言全部词形行键（d_rank keys-only 扫描，供热集构建取候选词单）
- * @param {string} lang
- * @returns {Promise<string[]>} key 列表（`lang|word`）
- */
-export async function idbRankKeys(lang) {
-  const db = await getDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(S_RANK, 'readonly');
-    const rq = tx.objectStore(S_RANK).index('by-lang').getAllKeys(IDBKeyRange.only(lang));
-    rq.onsuccess = () => resolve(rq.result || []);
-    rq.onerror = () => reject(rq.error);
-  });
-}
-
-/**
- * 按键批量取词形行（热集构建用：词频表键 ∩ 词形行）。单事务多 get
- * 参照 idbGetBatch；按 4000 键/事务分片，限制单事务内存占用。
- * @param {string[]} keys
- * @returns {Promise<Array<{k:string,v:string}>>} 仅命中的行（未命中不占位）
- */
-export async function idbLformGetByKeys(keys) {
-  const db = await getDB();
-  const hits = [];
-  const CH = 4000;
-  for (let i = 0; i < keys.length; i += CH) {
-    const slice = keys.slice(i, i + CH);
-    if (slice.length === 0) continue;
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(S_LFORM, 'readonly');
-      const st = tx.objectStore(S_LFORM);
-      let pending = slice.length;
-      slice.forEach((k) => {
-        const rq = st.get(k);
-        rq.onsuccess = () => {
-          if (rq.result) hits.push({ k: rq.result.k, v: rq.result.v });
-          if (--pending === 0) resolve();
-        };
-        rq.onerror = () => reject(rq.error);
-      });
-      tx.onerror = () => reject(tx.error);
-    });
-  }
-  return hits;
 }

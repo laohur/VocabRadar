@@ -4,7 +4,7 @@
 //   ASR/OCR 两组独立引擎配置解析（resolveLlmEngineCfg）、流式 Port 通道注册。
 // 来源表与请求参数预设见 lib/llm.js（resolveLlmConfig，引导页与 SW 共用）。
 // =============================================================================
-import { resolveLlmConfig } from '../../lib/llm.js';
+import { resolveLlmConfig, LLM_LOOKUP_SYSTEM } from '../../lib/llm.js';
 import { isRunawayText } from '../../lib/runaway.js';
 import { _ts, log } from './log.js';
 // 引导类错误（API Key/Base URL/模型名未配置）随 UI 语言（20261014）；
@@ -60,6 +60,20 @@ export async function handleLlmTranslate(text, target, prompt) {
   return { ok: true, text: String(out.content || '').trim() };
 }
 
+// 第613次：主动查询的结构化词典请求（释义 + 音标，JSON 输出）。
+//   提示词由 content 侧 llm-lookup.js 三级组装（config.json ＞ storage ＞ 常量）后下发，
+//   SW 只负责加专用 system 提示词与低温度直发；JSON 解析/校验/回写在 content 侧。
+export async function handleLlmLookup(prompt) {
+  if (!prompt || typeof prompt !== 'string') return { ok: false, error: 'empty prompt' };
+  const out = await handleLlmChat([{ role: 'user', content: prompt }], null, {
+    systemPrompt: LLM_LOOKUP_SYSTEM,
+    maxTokens: 1024,
+    temperature: 0.2
+  });
+  if (!out.ok) return { ok: false, error: out.error, needConfig: !!out.needConfig };
+  return { ok: true, content: String(out.content || '').trim() };
+}
+
 // 对话统一注入系统提示词——回答保持简洁；要求翻译时只输出译文本身
 //   （专门翻译窗口 handleLlmTranslate 的 "Output ONLY the translation" 正是对话
 //   链路缺的约束）；配合流式输出消除长输出黑盒等待，max_tokens 硬约束见
@@ -91,11 +105,12 @@ const LLM_MAX_TOKENS = 2048;
  * @param {Array<{role: string, content: string}>} messages 对话上下文
  * @param {(text: string) => void} [onDelta] 传入即走流式（SSE 逐 chunk 回调），
  *   不传保持非流式行为（LLM_TRANSLATE 词条翻译仍走非流式）。
- * @param {{validate?: (content: string) => string, maxTokens?: number}} [opts] 逐家结果校验钩子
+ * @param {{validate?: (content: string) => string, maxTokens?: number, systemPrompt?: string, temperature?: number}} [opts] 逐家结果校验钩子
  *   （仅非流式路径执行；流式 delta 已逐段外推无法回收）：返回非空字符串即判
  *   该家失败（retryable）——单来源时即以校验错误如实返回。翻译用途传输出失控
  *   检测（handleLlmTranslate）；对话不传，行为不变。
- *   maxTokens 覆盖默认上限（LLM_MAX_TOKENS=2048），翻译显式 1024。
+ *   maxTokens 覆盖默认上限（LLM_MAX_TOKENS=2048），翻译显式 1024；
+ *   systemPrompt 覆盖默认对话 system（结构化词典用）；temperature 仅非流式直发。
  * @returns {Promise<{ok: boolean, content?: string, error?: string, needConfig?: boolean}>}
  *   needConfig=true 表示尚未配置，前端应显示"打开设置"按钮而非只报错
  */
@@ -103,8 +118,11 @@ export async function handleLlmChat(messages, onDelta, opts) {
   if (!Array.isArray(messages) || messages.length === 0) {
     return { ok: false, error: 'empty messages' };
   }
-  // 系统提示词统一在此注入（anthropic 分支由请求体构造时提到顶层 system 字段）
-  const turns = [{ role: 'system', content: LLM_CHAT_SYSTEM }].concat(messages);
+  // 系统提示词统一在此注入（anthropic 分支由请求体构造时提到顶层 system 字段）；
+  //   opts.systemPrompt 用于结构化词典等专用请求覆盖默认对话提示词。
+  const systemPrompt = (opts && typeof opts.systemPrompt === 'string' && opts.systemPrompt.trim())
+    ? opts.systemPrompt : LLM_CHAT_SYSTEM;
+  const turns = [{ role: 'system', content: systemPrompt }].concat(messages);
   // 读配置：引导页「模型」行写入的 llm* 键；缺省由 resolveLlmConfig 用来源预设补齐
   const res = await new Promise((resolve) => {
     chrome.storage.local.get(
@@ -123,7 +141,7 @@ export async function handleLlmChat(messages, onDelta, opts) {
     // 传了 onDelta 走流式；turns 已含系统提示词，两路都必须用 turns
     last = onDelta
       ? await llmChatStreamOnce(attempts[i], turns, onDelta, maxTokens)
-      : await llmChatOnce(attempts[i], turns, maxTokens);
+      : await llmChatOnce(attempts[i], turns, maxTokens, opts && opts.temperature);
     // 逐家内容校验（非流式）：HTTP 200 但内容失控（退化重复）与限流同待遇——
     //   标记 retryable 换下一家；单一家配置时即以校验错误如实返回，不展示乱串
     if (last.ok && !onDelta && opts && typeof opts.validate === 'function') {
@@ -149,7 +167,7 @@ export async function handleLlmChat(messages, onDelta, opts) {
  * @returns {Promise<{ok: boolean, content?: string, error?: string, needConfig?: boolean, retryable?: boolean}>}
  *   retryable=true 表示"本家限流/不通"（402/429/5xx/网络错），仅保留语义字段
  */
-async function llmChatOnce(cfg, messages, maxTokens) {
+async function llmChatOnce(cfg, messages, maxTokens, temperature) {
   // 引导类错误文案随 UI 语言：await initLang（幂等，已初始化即刻返回）
   await initLang();
   // 是否需要 Key：noKey（backend 组）标记免 Key 来源
@@ -178,10 +196,13 @@ async function llmChatOnce(cfg, messages, maxTokens) {
     const turns = messages.filter((m) => m && m.role !== 'system');
     const payload = { model: cfg.model, max_tokens: maxTokens, messages: turns, stream: false };
     if (sys) payload.system = sys;
+    if (Number.isFinite(temperature)) payload.temperature = temperature;
     body = JSON.stringify(payload);
   } else {
     // max_tokens 上限 maxTokens（对话 2048/翻译 1024，见 LLM_MAX_TOKENS），防输出失控刷屏
-    body = JSON.stringify({ model: cfg.model, messages, max_tokens: maxTokens, stream: false });
+    const payload = { model: cfg.model, messages, max_tokens: maxTokens, stream: false };
+    if (Number.isFinite(temperature)) payload.temperature = temperature;
+    body = JSON.stringify(payload);
   }
 
   log('[VocabRadar][sw][' + _ts() + '] llmChat provider=' + cfg.provider + ' format=' + cfg.format
