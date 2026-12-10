@@ -36,7 +36,7 @@ export const $ = (id) => document.getElementById(id);
 // === 引导页真实侧栏支持（2026-08-21 第八十九次）===
 // 反思：用户要求"引导页面也有文本侧栏和视频侧栏——让文本侧栏和视频侧栏支持引导页，
 //   这是最小工作量"。不新建任何侧栏 UI，直接复用两个真实侧栏组件：
-//   - 视频侧栏（content/sidebar.js）：startSidebar 新增 options.mount 内联挂载到
+//   - 视频侧栏（content/video-sidebar.js）：startSidebar 新增 options.mount 内联挂载到
 //     ASR 标签页预览框右侧容器；识别句经既有 updateSubtitles 进入其字幕面板
 //     （注释/生词表/练习标签全复用）。
 //   - 文本侧栏（content/web-sidebar-impl.js）：按网页同款方式启动（悬浮球）；
