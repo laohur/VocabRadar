@@ -29,11 +29,11 @@ verified (SHA-256) before use.
     line falls back to machine translation.
   - Compact or detailed notes; click a subtitle timestamp to jump to that line.
   - One click copies the annotated subtitles into the comment / danmaku box.
-  - **Live captions** — in Bilibili / YouTube live rooms, press 🎤 to caption
-    the stream while it plays. The tab's audio is captured in the browser and
-    sent only to your own optional companion app; on-demand videos keep using
-    whole-media transcription and fall back to live capture when a download
-    fails.
+  - **Live captions** — in any live room (Bilibili / YouTube / Douyin /
+    Twitch, or any page with a video player), press 🎤 to caption the stream
+    while it plays. The tab's audio is captured in the browser and sent only to
+    your own optional companion app; on-demand videos keep using whole-media
+    transcription and fall back to live capture when a download fails.
 - **Learn words from the web** — new words in any page's text are highlighted,
   with hover definitions and right-click lookup; the side panel collects the
   page's new words with their example sentences.
