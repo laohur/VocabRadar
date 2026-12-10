@@ -8,7 +8,7 @@ Companion site: <https://vocabradar.com>
 
 ## What it is
 
-VocabRadar is a browser extension for Chrome / Edge / Firefox. It scans what you
+VocabRadar is a browser extension for Chrome, Edge and Firefox. It scans what you
 are watching or reading, flags the words you probably don't know — judged by
 word frequency — and shows their meanings on the spot. **1000 languages**
 supported, in three data tiers — 43 built in by default, 347 in the middle tier,
@@ -21,16 +21,17 @@ verified (SHA-256) before use.
 
 ## What it can do
 
-- **Learn words from videos** — on Bilibili / YouTube, a side panel lists the
-  subtitles with your new words highlighted, plus a word list for the video.
+- **Learn words from videos** — on Bilibili, YouTube and most other video sites
+  (Douyin, TikTok, Xiaohongshu, X, Netflix, …), a side panel lists the subtitles
+  with your new words highlighted, plus a word list for the video.
   Subtitles can also be overlaid on the video with inline translations.
   - **Bilingual second line** — the site's own second-language subtitle track is
     preferred and time-aligned to the main line; when the site has none, the
     line falls back to machine translation.
   - Compact or detailed notes; click a subtitle timestamp to jump to that line.
-  - One click copies the annotated subtitles into the comment / danmaku box.
-  - **Live captions** — in any live room (Bilibili / YouTube / Douyin /
-    Twitch, or any page with a video player), press 🎤 to caption the stream
+  - One click copies the annotated subtitles into the comment or danmaku box.
+  - **Live captions** — in any live room (Bilibili, YouTube, Douyin, Twitch,
+    or any page with a video player), press 🎤 to caption the stream
     while it plays. The tab's audio is captured in the browser and sent only to
     your own optional companion app; on-demand videos keep using whole-media
     transcription and fall back to live capture when a download fails.
@@ -45,12 +46,12 @@ verified (SHA-256) before use.
   local companion app (Whisper large-v3-turbo, Qwen3-ASR, MOSS or Voxtral
   realtime — pick the card in the companion app); OCR reads the text in the
   current video frame (burned-in subtitles, slides) through the companion app
-  or your own OpenAI / Anthropic-compatible key. Everything else works without it.
+  or your own OpenAI- or Anthropic-compatible key. Everything else works without it.
 - **AI chat** — a built-in chat panel works with the local companion app's
-  models, the VocabRadar backend, or your own OpenAI / Anthropic-compatible key.
+  models, the VocabRadar backend, or your own OpenAI- or Anthropic-compatible key.
 - **Optional local companion app** — a small Python service on
   `127.0.0.1:7777` that you run yourself: local LLM chat, transcription, OCR,
-  offline translation (local Hy-MT3 / LMT-60 models) and media/subtitle
+  offline translation (local Hy-MT3 and LMT-60 models) and media/subtitle
   downloading. Install with `python backend/scripts/install.py`, start with
   `python backend/app.py`.
 - **Companion practice site** — push your collected pages and scrolls to
@@ -109,7 +110,7 @@ the VocabRadar mini program (Chinese UI):
   call the AI endpoint.
 - **Translations** — online channels, Chrome's built-in Translator API, the
   AI endpoint **you** configure, or the optional local companion app (local
-  Hy-MT3 / LMT-60 models, offline); only the text you explicitly look up is sent.
+  Hy-MT3 and LMT-60 models, offline); only the text you explicitly look up is sent.
 
 
 ## Privacy
@@ -117,7 +118,7 @@ the VocabRadar mini program (Chinese UI):
 No account, no data collection, no tracking. Everything stays on your device.
 See [PRIVACY.md](PRIVACY.md) (English + 中文).
 
-## Repository / License
+## Repository and License
 
 - Repository: <https://github.com/laohur/VocabRadar> — its `/releases` page
   hosts the Chrome install zips.

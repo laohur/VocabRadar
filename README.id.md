@@ -6,12 +6,12 @@ Temukan dan pelajari kata baru di video dan halaman web.
 
 ## Apa ini
 
-VocabRadar adalah ekstensi peramban (Chrome / Edge / Firefox) untuk belajar
+VocabRadar adalah ekstensi peramban (Chrome, Edge, dan Firefox) untuk belajar
 kosakata. Ekstensi ini menandai kata yang mungkin belum kamu tahu —berdasarkan
 frekuensi penggunaan— dan langsung menampilkan artinya. **1000 bahasa**.
 Tanpa pendaftaran, tanpa akun; semua pencarian dilakukan di perangkat.
 
-Fungsi: kata baru di video (Bilibili / YouTube) dan halaman web mana pun, takarir
+Fungsi: kata baru di video (Bilibili, YouTube, dan situs video lainnya) dan halaman web mana pun, takarir
 dengan catatan, transkripsi lokal (beberapa mesin) dan OCR lewat aplikasi pendamping
 opsional, serta obrolan AI.
 
@@ -26,5 +26,5 @@ opsional, serta obrolan AI.
 ## Lainnya
 
 - Situs latihan: <https://vocabradar.com>
-- Privasi: [PRIVACY.md](PRIVACY.md) (Inggris / Mandarin)
-- Dokumen lengkap: [English](README.md) / [简体中文](README-zh.md)
+- Privasi: [PRIVACY.md](PRIVACY.md) (Inggris dan Mandarin)
+- Dokumen lengkap: [English](README.md) | [简体中文](README-zh.md)

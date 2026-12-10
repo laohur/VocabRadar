@@ -6,14 +6,14 @@ Découvrez et apprenez de nouveaux mots dans les vidéos et les pages web.
 
 ## Qu'est-ce que c'est
 
-VocabRadar est une extension de navigateur (Chrome / Edge / Firefox) pour
+VocabRadar est une extension de navigateur (Chrome, Edge et Firefox) pour
 apprendre du vocabulaire. Elle signale les mots que vous ne connaissez
 probablement pas —selon la fréquence d'usage— et montre leur sens immédiatement.
 **1000 langues** en trois niveaux de données : 43 intégrées par défaut, 347 au
 niveau moyen et 1000 au niveau large (chargées à la demande). Sans inscription,
 sans compte ; tout est consulté en local.
 
-Fonctions : mots nouveaux dans les vidéos (Bilibili / YouTube) et sur toute page
+Fonctions : mots nouveaux dans les vidéos (Bilibili, YouTube et d'autres sites de vidéos) et sur toute page
 web, sous-titres annotés, transcription locale (plusieurs moteurs) et OCR via
 l'application compagnon optionnelle, et discussion avec l'IA.
 
@@ -28,5 +28,5 @@ l'application compagnon optionnelle, et discussion avec l'IA.
 ## Pour aller plus loin
 
 - Site d'entraînement : <https://vocabradar.com>
-- Confidentialité : [PRIVACY.md](PRIVACY.md) (anglais / chinois)
-- Document complet : [English](README.md) / [简体中文](README-zh.md)
+- Confidentialité : [PRIVACY.md](PRIVACY.md) (anglais et chinois)
+- Document complet : [English](README.md) | [简体中文](README-zh.md)

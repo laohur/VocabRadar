@@ -6,14 +6,14 @@ Entdecke und lerne neue Wörter in Videos und Webseiten.
 
 ## Was es ist
 
-VocabRadar ist eine Browsererweiterung (Chrome / Edge / Firefox) zum Lernen von
+VocabRadar ist eine Browsererweiterung (Chrome, Edge und Firefox) zum Lernen von
 Wortschatz. Sie markiert Wörter, die du wahrscheinlich nicht kennst —anhand der
 Häufigkeit— und zeigt sofort ihre Bedeutung. **1000 Sprachen** in drei
 Datenstufen: 43 standardmäßig eingebaut, 347 in der mittleren und 1000 in der
 großen Stufe (bei Bedarf geladen). Keine Registrierung, kein Konto; alles wird
 lokal nachgeschlagen.
 
-Funktionen: neue Wörter in Videos (Bilibili / YouTube) und auf jeder Webseite,
+Funktionen: neue Wörter in Videos (Bilibili, YouTube und anderen Videoseiten) und auf jeder Webseite,
 Untertitel mit Notizen, Transkription (mehrere lokale Engines) und OCR über die optionale
 lokale Begleit-App, dazu KI-Chat.
 
@@ -28,5 +28,5 @@ lokale Begleit-App, dazu KI-Chat.
 ## Mehr
 
 - Übungsseite: <https://vocabradar.com>
-- Datenschutz: [PRIVACY.md](PRIVACY.md) (Englisch / Chinesisch)
-- Vollständiges Dokument: [English](README.md) / [简体中文](README-zh.md)
+- Datenschutz: [PRIVACY.md](PRIVACY.md) (Englisch und Chinesisch)
+- Vollständiges Dokument: [English](README.md) | [简体中文](README-zh.md)
