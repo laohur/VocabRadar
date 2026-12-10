@@ -661,6 +661,76 @@ export function injectIntoPage(root) {
       return false;
     }
 
+    // B站直播（第621次，用户裁定）：右栏 .aside-area 是聊天/礼物 flex 列，
+    //   把侧栏插进去会把聊天区挤变形（实机反馈“侧栏显示异常，无法操作”）。
+    //   用户明确“若未能适配不要强求，未适配过的做成悬浮侧栏”——直播页固定
+    //   浮动注入 body 顶层右上角（与 generic 平台同形态，可拖动/调尺寸）。
+    if (location.hostname.endsWith('live.bilibili.com')) {
+      if (root.parentNode === document.body && root.dataset.mode === 'float') return true;
+      document.body.appendChild(root);
+      root.dataset.mode = 'float'; // 浮动形态（可拖动/可调大小）
+      root.classList.add('beaver-floating');
+      root.style.position = 'fixed';
+      root.style.left = 'auto';
+      root.style.bottom = 'auto';
+      root.style.right = '16px';
+      root.style.top = '20px';
+      {
+        const ds = defaultFloatSize();
+        root.style.width = ds.width + 'px';
+        root.style.maxWidth = ds.width + 'px';
+        root.style.height = ds.height + 'px';
+        root.style.maxHeight = ds.height + 'px';
+      }
+      root.style.zIndex = '2147483000';
+      root.style.boxShadow = '-2px 0 8px rgba(0,0,0,0.15)';
+      log('B站直播: 浮动注入右上角（右栏未适配，按悬浮侧栏处理）');
+      wireMoveResize(root);
+      startSyncHeight();
+      // 第622次：实机“侧栏不见了”无法远程复现——直播浮动注入后做一次**免调试开关**
+      //   的落位自检（1s 后读实际盒），并把离屏/零尺寸的死局拉回右上角默认位。
+      //   日志不受 debugLog 阀门控制（console.info），下次实机可直接据此定位。
+      if (!root.__beaverLiveChecked) {
+        root.__beaverLiveChecked = true;
+        setTimeout(() => {
+          try {
+            if (!document.body.contains(root)) {
+              console.info('[VocabRadar][video-sidebar] 直播浮动自检: 节点已不在 DOM');
+              return;
+            }
+            let r = root.getBoundingClientRect();
+            const cs = getComputedStyle(root);
+            console.info('[VocabRadar][video-sidebar] 直播浮动自检:', JSON.stringify({
+              rect: { top: Math.round(r.top), left: Math.round(r.left), w: Math.round(r.width), h: Math.round(r.height) },
+              position: cs.position, display: cs.display, visibility: cs.visibility,
+              opacity: cs.opacity, zIndex: cs.zIndex, parent: root.parentElement ? root.parentElement.tagName : null,
+              mode: root.dataset.mode, userClosed: root.dataset.userClosed || null
+            }));
+            const vw = window.innerWidth, vh = window.innerHeight;
+            const off = r.width < 50 || r.height < 50 || r.right <= 0 || r.bottom <= 0
+              || r.left >= vw || r.top >= vh;
+            if (off && root.dataset.userClosed !== '1' && root.style.display !== 'none') {
+              console.info('[VocabRadar][video-sidebar] 直播浮动自检: 盒异常/离屏 → 复位右上角');
+              root.classList.remove('beaver-sidebar-dragged');
+              root.style.left = 'auto';
+              root.style.bottom = 'auto';
+              root.style.right = '16px';
+              root.style.top = '20px';
+              const ds = defaultFloatSize();
+              root.style.width = ds.width + 'px';
+              root.style.maxWidth = ds.width + 'px';
+              root.style.height = ds.height + 'px';
+              root.style.maxHeight = ds.height + 'px';
+              r = root.getBoundingClientRect();
+              console.info('[VocabRadar][video-sidebar] 直播浮动自检: 复位后盒',
+                Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height));
+            }
+          } catch (e) { console.warn('[VocabRadar][video-sidebar] 直播浮动自检异常:', e); }
+        }, 1000);
+      }
+      return true;
+    }
+
     // 用户反馈"有些视频位置错误，无论啥视频都应在播放窗口右侧"。
     // 此前新增 .plp-r 等选择器，但番剧页实际 DOM 可能与预期不同，仍有漂浮。
     // 策略：1) 扩展已知选择器；2) 新增"通过 #playerWrap 兄弟节点定位"回退方案。

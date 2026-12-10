@@ -42,8 +42,14 @@ export const TOPBAR_FORM = { VIDEO: 'video', TEXT: 'text' };
  *   运行时零 fetch/零异步/WAR 依赖，保留上方三大好处）。
  * @returns {string} SVG 字符串（构建后为 data/radar.svg 的内容）
  */
+const RADAR_SVG = '__RADAR_SVG__';
+// 未构建（直接加载 src / 旧包）时占位符不会被替换，绝不能把 __RADAR_SVG__
+// 当文本显示到页面（用户实测部分页面顶栏出现字面量）。给一个同形内置兜底图标；
+// 构建后 RADAR_SVG 已是完整 SVG，indexOf 不命中，返回真图标。
+const RADAR_SVG_FALLBACK = '<svg xmlns="http://www.w3.org/2000/svg" class="beaver-brand-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="4.5"></circle><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"></circle></svg>';
+
 export function brandIconSVG() {
-  return '__RADAR_SVG__';
+  return RADAR_SVG.indexOf('RADAR_SVG') >= 0 ? RADAR_SVG_FALLBACK : RADAR_SVG;
 }
 
 /**

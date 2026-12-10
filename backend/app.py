@@ -28,6 +28,7 @@ from core.translate import TranslateEngine
 from api.admin import bp as admin_bp
 from api.asr import bp as asr_bp
 from api.asr_job import bp as asr_job_bp
+from api.asr_stream import bp as asr_stream_bp
 from api.llm import bp as llm_bp
 from api.ocr import bp as ocr_bp
 from api.translate import bp as translate_bp
@@ -59,8 +60,8 @@ def create_app(cfg=None):
         "translate": TranslateEngine(cfg.get("translate", {}), translate_llm),
     }
 
-    for bp in (admin_bp, llm_bp, asr_bp, asr_job_bp, ocr_bp, translate_bp,
-               ytdl_bp):
+    for bp in (admin_bp, llm_bp, asr_bp, asr_job_bp, asr_stream_bp, ocr_bp,
+               translate_bp, ytdl_bp):
         app.register_blueprint(bp)
 
     app.register_error_handler(NotImplementedError, _not_implemented)

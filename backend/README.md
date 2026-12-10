@@ -56,17 +56,21 @@ python backend/app.py --port 8888
 
 唯一引擎 transcribe.cpp（PyPI `transcribe-cpp` + 平台原生 provider 轮子：
 win/linux=CPU+Vulkan、mac arm64=CPU+Metal，双包版本须一致）。模型按**卡片**
-管理（管理界面 ASR 页），三张内置卡：
+管理（管理界面 ASR 页），四张内置卡：
 
 | 卡片 | family | 语言覆盖 | 时间戳 | VAD | 单窗上限 | 说话人分离 | Q4 权重 |
 |---|---|---|---|---|---|---|---|
 | whisper-large-v3-turbo（默认） | whisper | 99 语 | 段级 | 开 | 60s | — | ~511MB |
 | qwen3asr-1.7B | qwen3 | ~30 语 | 无（段=窗界） | 开 | 30s | — | ~1.26GB |
 | moss | moss | zh/en | 段级 | 关（时长窗） | 60s | ✔（逐窗独立聚类） | ~589MB |
+| voxtral-realtime-4b | voxtral | 13 语 | 无（段=窗界） | 开 | 30s | — | ~2.8GB |
 
 - 选卡：`asr.model` 指针（管理页 ASR 页「设为默认」）；换卡不热切，下次引擎
   加载生效。缓存条目按引擎标签 `transcribe-cpp/<卡名>` 隔离，换卡自然失效。
-- 转写流程：卡 vad=on（whisper/qwen3）走 silero VAD 覆盖 → 能量谷切窗逐窗
+- 实时字幕（`/api/asr/streams`）：voxtral 卡且 `asr.stream.native_stream=true`
+  时走原生 delay-token 流（边收边喂、增量句级定稿 + tentative 尾行）；其余卡为
+  固定 10s 硬切块。
+- 转写流程：卡 vad=on（whisper/qwen3/voxtral）走 silero VAD 覆盖 → 能量谷切窗逐窗
   转写（空洞 ≥30s 补转）；卡 vad=off（moss）全片覆盖按固定时长时间窗切分
   （不跑 VAD；整段单次 run 长音频会 KV OOM——实测 ≤800s 安全、1592s 必挂）。
 - gguf 首用自动下载（HF → hf-mirror 兜底）落 `backend/models/`；也可手动放置。
@@ -137,6 +141,10 @@ ASR（transcribe.cpp 单引擎，卡片驱动；引擎/缓存标签由配置 `as
 | GET | /api/asr/cache/<key> | 单条缓存全文（segments/coverage 等；扩展字幕库「从后端导入」详情源） |
 | GET | /api/asr/downloads | 各卡 gguf 预下载状态（键=transcribe-cpp:\<卡名\>；cached=资产就绪；state/progress=手动预下载态） |
 | POST | /api/asr/download | `{engine, name}` 手动预下载（name=卡名；gguf 补拉 hf→hf-mirror 双源落 backend/models/），后台线程执行幂等 |
+| POST | /api/asr/streams | 开实时会话 `{language?, video_id?}` → `{ok, session_id, mode, delay_tokens}`（PCM16 LE 16k mono；同模型仅一路原生流，第二路 409 stream_busy） |
+| POST | /api/asr/streams/<sid> | append PCM（同 seq 幂等、跳号 409）/ finish（收末段） |
+| GET | /api/asr/streams/<sid>?after=N | 轮询快照（status/segments 增量/tail/coverage）+ 诊断（stall_warn 等）；未知会话 404 |
+| DELETE | /api/asr/streams/<sid> | 回收会话 |
 | GET / POST | /api/asr/models | 卡片列表（含 installed/is_default/builtin）/ 新增卡（字段 family/gguf/hf_repo/vad/vad_params/max_window_sec/diarize 见 `core/asr_tc.normalize_card`；重名 400 duplicate_name） |
 | PUT / DELETE | /api/asr/models/\<name\> | 改卡 / 删卡；内置卡 409 builtin_card 只读（引导另存为新卡），删选中卡指针回落默认 |
 | POST | /api/asr/models/download/\<name\> | 手动预下载该卡 gguf（管理页卡片「下载」按钮，进行中重复触发幂等） |

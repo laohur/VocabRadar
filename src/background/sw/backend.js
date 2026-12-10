@@ -7,6 +7,7 @@
 // backend 地址固定 BACKEND_BASE_DEFAULT（7777），扩展端不再范围尝试端口。
 // =============================================================================
 import { _ts, log } from './log.js';
+import { b64ToUint8 } from './util.js';
 
 /**
  * 代理下载字幕（绕过 content script 的 CORS 限制）
@@ -75,6 +76,122 @@ export async function submitAsrJobOnce(url, language) {
 
 // backend 由用户手动启动，连通性检测收编进引导页各来源的「检测」按钮
 //   （√/× 结果），失败如实上抛不自动拉起。
+
+// === 实时字幕 P2：/api/asr/streams 会话代理（第641次） ===
+// content script 受页面 CSP 限制不能直连 backend，统一经 SW；音频走 raw
+// PCM16 字节（不再拼 WAV / 用 multipart），由 backend 会话 worker 增量消费。
+const LIVE_TIMEOUT_MS = 30000;
+
+async function _liveFetch(path, opts) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), LIVE_TIMEOUT_MS);
+  try {
+    const res = await fetch(BACKEND_BASE_DEFAULT + path, Object.assign({
+      credentials: 'omit', cache: 'no-store', signal: ctrl.signal
+    }, opts || {}));
+    const raw = await res.text();
+    let data = null;
+    try { data = JSON.parse(raw); } catch (e) { /* HTML/空响应 */ }
+    if (!res.ok) {
+      console.warn('[VocabRadar][sw][' + _ts() + '] live stream HTTP ' + res.status + ':', raw.slice(0, 200));
+      return { ok: false, error: (data && data.error) || ('HTTP ' + res.status),
+               message: data && data.message, status: res.status };
+    }
+    if (!data) return { ok: false, error: 'non-JSON response: ' + raw.slice(0, 160) };
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function handleAsrLiveOpen(msg) {
+  const body = {
+    url: String((msg && msg.url) || ''),
+    language: (msg && msg.language) || undefined,
+    title: (msg && msg.title) || undefined
+  };
+  try {
+    return await _liveFetch('/api/asr/streams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  } catch (e) {
+    const aborted = e && e.name === 'AbortError';
+    console.error('[VocabRadar][sw][' + _ts() + '] live open 异常:', e);
+    return { ok: false, net: true, error: aborted ? 'timeout' : String((e && e.message) || e) };
+  }
+}
+
+export async function handleAsrLiveAudio(msg) {
+  const sid = msg && msg.id;
+  if (!sid) return { ok: false, error: 'empty id' };
+  if (!msg.audioB64) return { ok: false, error: 'empty audio' };
+  try {
+    const body = b64ToUint8(msg.audioB64);
+    const seq = Number.isFinite(msg.seq) && msg.seq > 0 ? Math.floor(msg.seq) : null;
+    const path = '/api/asr/streams/' + encodeURIComponent(sid) + '/audio'
+      + (seq ? '?seq=' + seq : '');
+    return await _liveFetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body
+    });
+  } catch (e) {
+    const aborted = e && e.name === 'AbortError';
+    console.error('[VocabRadar][sw][' + _ts() + '] live audio 异常:', e);
+    return { ok: false, net: true, error: aborted ? 'timeout' : String((e && e.message) || e) };
+  }
+}
+
+export async function handleAsrLivePoll(msg) {
+  const sid = msg && msg.id;
+  if (!sid) return { ok: false, error: 'empty id' };
+  try {
+    const after = Number.isFinite(msg.after) && msg.after > 0 ? Math.floor(msg.after) : 0;
+    return await _liveFetch('/api/asr/streams/' + encodeURIComponent(sid)
+      + '?after=' + after);
+  } catch (e) {
+    const aborted = e && e.name === 'AbortError';
+    console.error('[VocabRadar][sw][' + _ts() + '] live poll 异常:', e);
+    return { ok: false, net: true, error: aborted ? 'timeout' : String((e && e.message) || e) };
+  }
+}
+
+export async function handleAsrLiveFinish(msg) {
+  const sid = msg && msg.id;
+  if (!sid) return { ok: false, error: 'empty id' };
+  try {
+    return await _liveFetch('/api/asr/streams/' + encodeURIComponent(sid) + '/finish',
+      { method: 'POST' });
+  } catch (e) {
+    const aborted = e && e.name === 'AbortError';
+    console.error('[VocabRadar][sw][' + _ts() + '] live finish 异常:', e);
+    return { ok: false, net: true, error: aborted ? 'timeout' : String((e && e.message) || e) };
+  }
+}
+
+export async function handleAsrLiveClose(msg) {
+  const sid = msg && msg.id;
+  if (!sid) return { ok: true };
+  try {
+    return await _liveFetch('/api/asr/streams/' + encodeURIComponent(sid),
+      { method: 'DELETE' });
+  } catch (e) {
+    console.error('[VocabRadar][sw][' + _ts() + '] live close 异常:', e);
+    return { ok: false, net: true, error: String((e && e.message) || e) };
+  }
+}
+
+/** 诊断/恢复用：列出后端当前活跃实时会话（不含音频与文本）。 */
+export async function handleAsrLiveList() {
+  try {
+    return await _liveFetch('/api/asr/streams');
+  } catch (e) {
+    console.error('[VocabRadar][sw][' + _ts() + '] live list 异常:', e);
+    return { ok: false, net: true, error: String((e && e.message) || e) };
+  }
+}
 
 /**
  * 轮询 ASR 任务增量：GET /api/asr/jobs/<id>?after=N → 任务快照

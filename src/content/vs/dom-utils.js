@@ -99,13 +99,52 @@ let _hourly = false;
 /** 面板级小时格式开关（renderSubtitlePanel/appendASRSubtitle 依视频时长设置） */
 export function setHourlyFormat(v) { _hourly = !!v; }
 
+// 直播实时字幕的显示基准：直播的 video.currentTime 可能是“开播以来的秒数”
+//   （实机 13:00:07 这种），直接格式化会从 13 小时开始。实时会话开始时记下基准，
+//   显示时减去它 → 从 00:00 开始；内部 start/end 仍保持绝对媒体时间（点击跳转、
+//   当前行高亮都靠它与 video.currentTime 对齐，不能改）。
+let _displayTimeBase = 0;
+export function setDisplayTimeBase(sec) {
+  const n = Number(sec);
+  _displayTimeBase = (isFinite(n) && n > 0) ? n : 0;
+}
+export function getDisplayTimeBase() { return _displayTimeBase; }
+
+/** 是否直播页。duration 非有限/≤0 是最可靠信号，但不够：
+ *  YouTube DVR 直播的 video.duration 可能是有限值（实机 46807s≈13:00:07），
+ *  只看 duration 会把直播当点播——先去等整片下载、30s 后才转实时，且不归零
+ *  显示基准，面板时间显示成 13:00:xx（第644次实机）。 */
+export function isLiveVideo(v) {
+  if (!v) return false;
+  try {
+    if (!isFinite(v.duration) || v.duration <= 0) return true;
+  } catch (e) {
+    return true;
+  }
+  const host = String(location.hostname || '');
+  if (/(^|\.)(live\.bilibili\.com|live\.douyin\.com|live\.twitch\.tv)$/i.test(host)) {
+    return true;
+  }
+  try {
+    if (document.querySelector('#movie_player.ytp-live, .ytp-live-badge:not([hidden])')) {
+      return true;
+    }
+    const ytd = document.querySelector('ytd-watch-flexy');
+    if (ytd && (ytd.hasAttribute('is-live') || ytd.hasAttribute('is-live-dvr'))) {
+      return true;
+    }
+  } catch (e) { /* 选择器不受支持时按点播处理 */ }
+  return false;
+}
+
 export function formatTime(sec) {
   if (sec == null || isNaN(sec)) return '0:00';
-  const total = Math.max(0, Math.floor(sec));
+  const t = Math.max(0, Number(sec) - _displayTimeBase);
+  const total = Math.max(0, Math.floor(t));
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  const useH = _hourly || h > 0;
+  const useH = h > 0 || (_hourly && !_displayTimeBase);
   const mm = useH ? String(m).padStart(2, '0') : String(m);
   return (useH ? `${h}:` : '') + `${mm}:${String(s).padStart(2, '0')}`;
 }

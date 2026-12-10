@@ -1,14 +1,17 @@
 // =============================================================================
 // vs/asr-flow.js —— ASR 开关与缓存加载子模块
 // -----------------------------------------------------------------------------
-// 职责：toggleASR()（ASR 按钮启动/停止，预识别架构 backend job 单路径）、
+// 职责：toggleASR()（ASR 按钮启动/停止，预识别架构 backend job 主路径；
+//       P2 实时采音为直播/下载失败回落的正式支路）、
 //       stopASRInternal()（停止识别但保留已识别字幕）、loadASRCacheIfAny()/
 //       loadASRCacheWithCoverage()（无字幕时自动加载 ASR 缓存 + 覆盖率）、
 //       selectASRTrackAndContinue()（选中 ASR 轨道并按覆盖率增量识别）。
-// 状态内聚：_asrUnsub（startASR 取消订阅）、_videoKey（当前视频缓存 key）、
-//       _lastAsrCacheCoverage（上次覆盖率）仅本模块读写，随函数一并迁入。
+// 状态内聚：_asrUnsub（startASR/startLiveASR 取消订阅）、_videoKey（当前视频缓存 key）、
+//       _liveMode（P2 实时采音会话标记）、_lastAsrCacheCoverage（上次覆盖率）
+//       仅本模块读写，随函数一并迁入。
 // 关系：依赖 ../../lib/asr-client.js（startASR/stopASR/hasASRCache/getCachedSubtitles/
-//       getASRCoverage）、../vs-asr-progress.js、./asr-stage.js、./subtitle-renderer.js、
+//       getASRCoverage）、../../lib/live-asr-client.js（startLiveASR/stopLiveASR，P2）、
+//       ../vs-asr-progress.js、./asr-stage.js、./subtitle-renderer.js、
 //       ./sidebar-layout.js、./playback-gate.js、../subtitle-overlay.js、./dom-utils.js、
 //       ../../lib/i18n.js（t）、./logger.js（log）；因需读写门面 _root/_subtitles/
 //       _asrActive/_asrCacheLoaded/_userPickedASR/_asrTrackIndex，经 getRoot/
@@ -23,21 +26,23 @@
 // =============================================================================
 
 import { startASR, stopASR, hasASRCache, getCachedSubtitles, getASRCoverage, getJobHandoff } from '../../lib/asr-client.js';
+import { startLiveASR, stopLiveASR, flushLiveASR, cancelLiveASR } from '../../lib/live-asr-client.js';
+import { getHostVerdict, noteHostOutcome, hostOf } from '../../lib/host-capability.js';
 import { showASRProgress, hideASRProgress, updateASRProgressFill } from '../vs-asr-progress.js';
 import { pushDiagLine, clearDiagLines, updateASRProgressFromStage } from './asr-stage.js';
-import { resetRenderState, appendASRSubtitle, rerenderPanelOnly } from './subtitle-renderer.js';
+import { resetRenderState, appendASRSubtitle, rerenderPanelOnly, setLiveTail, clearLiveTail } from './subtitle-renderer.js';
 import { tryCloudForAsr } from './loading.js';
 import { setSizeFrozen } from './sidebar-layout.js';
 import { installPlaybackGate, uninstallPlaybackGate } from './playback-gate.js';
-import { setSubtitles as overlaySetSubtitles } from '../subtitle-overlay.js';
-import { makeVideoKey } from './dom-utils.js';
+import { setSubtitles as overlaySetSubtitles, setLiveTail as overlaySetLiveTail } from '../subtitle-overlay.js';
+import { makeVideoKey, setDisplayTimeBase, isLiveVideo } from './dom-utils.js';
 import { t } from '../../lib/i18n.js';
 import { log } from './logger.js';
 import { onAsrStopped } from './auto-share.js';
 import {
   getRoot, getSubtitlesRef, getActiveVideo, isASRActive, updateSubtitles, toast,
   setSubtitles, setAsrActive, getAsrCacheLoaded, setAsrCacheLoaded,
-  setUserPickedASR, getAsrTrackIndex
+  setUserPickedASR, getAsrTrackIndex, clearLoading
 } from '../video-sidebar.js';
 
 // === 模块状态（仅本模块读写，随函数自门面迁入） ===
@@ -45,6 +50,10 @@ let _asrUnsub = null;        // ASR 字幕回调取消订阅
 let _videoKey = '';          // 当前视频缓存 key（URL-based）
 let _lastAsrCacheCoverage = 0; // 上次 ASR 缓存的覆盖率（避免重复加载时重新计算）
 let _toggleStarting = false; // toggleASR 启动支路同步重入闸（第585次：并发双触发双双过 isASRActive 闸 → 双 job）
+let _liveMode = false;       // 实时采音模式（停止时不走 job 交接）
+let _liveFallback = false;   // 本次点击是否已从 job 失败回落到实时（防重复回落）
+let _deferredLive = false;   // 点播：已开始采音缓存，等整片下载确认（失败即 flush）
+let _jobDownloaded = false;  // 本次 job 是否已走通下载阶段（= 该站点取流可用，第645次）
 
 // === ASR 识别：切换开关（预识别架构，与普通字幕同源处理） ===
 // 预识别方案：backend job 单路径（此前的 B站下载管线与 captureStream 回退已删除）。
@@ -79,6 +88,155 @@ export async function toggleASR(clickX, clickY) {
   }
 }
 
+/** 实时/缓存两种模式的统一状态文案（界面必须跟随 uiLanguage，不出现内部计数）。 */
+function _handleLiveStatus(s) {
+  const stage = (s && s.stage) || '';
+  const info = (s && s.info) || '';
+  const friendly = ({
+    'live-start': t('liveAsr.capturing'),
+    'live-buffering': t('liveAsr.capturing'),
+    'live-capture': t('liveAsr.capturing'),
+    'live-rms': t('liveAsr.audioReady'),
+    'live-pause': t('liveAsr.paused'),
+    'live-play': t('liveAsr.resumed'),
+    'live-rate': t('liveAsr.rateChanged'),
+    'live-seek': t('liveAsr.seeked'),
+    'live-ended': t('liveAsr.ended'),
+    'live-silent': t('liveAsr.silent'),
+    'live-lag': t('liveAsr.behind', { sec: info }),
+    'live-drop': t('liveAsr.dropped'),
+    'live-chunk-fail': t('liveAsr.segmentFailed', { reason: info }),
+    'live-segs': t('liveAsr.newCaption')
+  })[stage] || info || '';
+  console.log('[VocabRadar][asr][live]', friendly);
+  pushDiagLine('live · ' + stage + (info ? ' · ' + info : ''));
+  showASRProgress(t('liveAsr.title'), friendly);
+}
+
+/** 点播：点击即采音并缓存（不立即上传），等整片下载确认失败后再一次性 flush。 */
+async function startDeferredLive(v) {
+  try {
+    await startLiveASR({
+      videoKey: makeVideoKey(),
+      videoElement: v,
+      defer: true,
+      onText: (seg) => {
+        appendASRSubtitle(seg).catch((e) => console.warn('[VocabRadar][asr][live] appendASRSubtitle 失败:', e));
+      },
+      onTail: (segs) => {
+        try { setLiveTail(segs); } catch (e) { /* ignore */ }
+        try { overlaySetLiveTail(segs); } catch (e) { /* ignore */ }
+      },
+      onStatus: (s) => {
+        // 预采音阶段不覆盖下载进度条，只进诊断日志；失败后 flush 会切回实时状态。
+        console.log('[VocabRadar][asr][live][defer]', (s && s.stage) || '', (s && s.info) || '');
+        pushDiagLine('capture · ' + ((s && s.stage) || '') + ((s && s.info) ? ' · ' + s.info : ''));
+      },
+      onError: (err) => {
+        // 采音失败不应该拖垮下载路径：放弃实时兜底，job 照常走。
+        _deferredLive = false;
+        console.warn('[VocabRadar][asr][live] 预采音失败，仅走下载:', err);
+      },
+      onDeferredFull: () => {
+        // 缓存到上限（30 秒）仍未确认下载成功：放弃等待，直接用缓存转实时。
+        if (!_deferredLive) return;
+        _deferredLive = false;
+        _liveMode = true;
+        _asrUnsub = null;
+        try { stopASR(); } catch (e) { /* ignore */ }
+        setAsrActive(true);
+        setUserPickedASR(true);
+        setSizeFrozen(true);
+        showASRProgress(t('liveAsr.title'), t('liveAsr.capturing'));
+      }
+    });
+    _deferredLive = true;
+  } catch (e) {
+    _deferredLive = false;
+    console.warn('[VocabRadar][asr][live] 预采音启动失败，仅走下载:', e);
+  }
+}
+
+/** P2 实时字幕启动支路：清面板 → startLiveASR（页面采音）→ 回调复用 ASR 轨道上屏。
+ *  与 URL job 路径的区别：不做云端共享查询、不装播放闸门、停止时不交接 job。 */
+async function startLiveASRMode(v, clickX, clickY) {
+  _liveMode = true;
+  _deferredLive = false;
+  // 直播 currentTime 可能是“开播以来秒数”（实机 46807s≈13:00:07）：显示基准归零，
+  //   内部 start/end 仍是绝对媒体时间，点击跳转与当前行高亮不受影响（第631次）。
+  // 点播走实时（站点 bad 的直接采音路径）必须保留真实时间轴，不能归零，
+  //   否则面板从 0:00 起、与画面完全错位（第645次）。
+  try {
+    setDisplayTimeBase(isLiveVideo(v) && Number(v.currentTime) > 0 ? Number(v.currentTime) : 0);
+  } catch (e) { /* ignore */ }
+  _videoKey = makeVideoKey();
+  setAsrCacheLoaded(false);
+  const _root = getRoot();
+  const asrBtn = _root && _root.querySelector('#beaver-asr-toggle');
+  if (asrBtn) asrBtn.classList.add('active');
+  setUserPickedASR(true);
+  const _asrTrackIndex = getAsrTrackIndex();
+  if (_asrTrackIndex >= 0) {
+    const sel = _root && _root.querySelector('#beaver-track-select');
+    if (sel && sel.value !== String(_asrTrackIndex)) sel.value = String(_asrTrackIndex);
+  }
+  showASRProgress(t('liveAsr.title'), t('liveAsr.preparing'));
+  clearDiagLines();
+  pushDiagLine('—— 开始实时识别 ——');
+  // 第656次：清掉上一步字幕获取留下的 loading 骨架/15s 超时计时器，
+  //   否则 ASR 运行中还会弹"点击 🎤"提示（用户实测）。
+  try { clearLoading(); } catch (e) { /* ignore */ }
+  // 与 URL job 路径同口径：清空侧栏/overlay/窗口槽位，准备接收实时段
+  setSubtitles([]);
+  try { overlaySetSubtitles([]); } catch (e) { /* ignore */ }
+  try { overlaySetLiveTail([]); } catch (e) { /* ignore */ }
+  clearLiveTail();
+  resetRenderState();
+  const panel = _root && _root.querySelector('#beaver-subtitle-panel');
+  if (panel) panel.innerHTML = '';
+  const wp = _root && _root.querySelector('#beaver-word-panel');
+  if (wp) wp.innerHTML = '';
+
+  try {
+    _asrUnsub = await startLiveASR({
+      videoKey: _videoKey,
+      videoElement: v,
+      onText: (seg) => {
+        appendASRSubtitle(seg).catch((e) => console.warn('[VocabRadar][asr][live] appendASRSubtitle 失败:', e));
+      },
+      onTail: (segs) => {
+        // 未定稿尾段：只上屏/叠加，不写 ref、不进缓存；每次轮询整体替换。
+        try { setLiveTail(segs); } catch (e) { /* ignore */ }
+        try { overlaySetLiveTail(segs); } catch (e) { /* ignore */ }
+      },
+      onStatus: _handleLiveStatus,
+      onError: (err) => {
+        console.warn('[VocabRadar][asr][live] 错误:', err);
+        stopASRInternal();
+        // 复用现有错误标签（技术原因原样带出，不遮蔽）
+        showASRProgress(t('asr.errorLabel'), String(err.message || err).slice(0, 60));
+        setTimeout(() => { hideASRProgress(); }, 5000);
+      }
+    });
+    // 启动期间被停止（极端时序）：采音已起也要立刻收掉，避免按钮已复位仍在上传
+    if (!_liveMode) {
+      try { _asrUnsub(); } catch (e) { /* ignore */ }
+      _asrUnsub = null;
+      return;
+    }
+    setAsrActive(true);
+    setUserPickedASR(true);
+    setSizeFrozen(true);
+    pushDiagLine('live started videoKey=' + _videoKey);
+    log('实时识别已启动');
+  } catch (e) {
+    const msg = String(e.message || e);
+    console.warn('[VocabRadar][asr][live] 启动失败:', e);
+    if (!e || !e.silent) toast(msg, { x: clickX, y: clickY, error: true, duration: 10000 });
+    stopASRInternal();
+  }
+}
+
 /** toggleASR 启动支路（第585次拆出：函数体原样迁移，仅供同步重入闸包裹调用） */
 async function toggleASRStart(clickX, clickY) {
   // 启动
@@ -86,6 +244,34 @@ async function toggleASRStart(clickX, clickY) {
   if (!v) {
     toast(t('toast.noVideo'), { x: clickX, y: clickY });
     return;
+  }
+  // 实时优先场景（正式行为）：
+  //   1) 直播/无时长——整片下载不存在，点击即页面采音；直播的 currentTime 是
+  //      “开播以来秒数”，显示基准归零（isLiveVideo 兼容 YouTube DVR 直播
+  //      duration 为有限值的实机情形）；
+  //   2) 有限时长点播——先读站点结论（第645次，见 lib/host-capability.js）：
+  //      ok      → 直接提交整片 job，不再预采音（该站点取流已实证可用）；
+  //      bad     → 直接实时采音，不再白等下载（连续两次下载阶段失败才记 bad）；
+  //      unknown → 点击即采音缓存；job 确认可用则丢弃缓存、下载失败立即转实时。
+  const _isLivePage = isLiveVideo(v);
+  if (_isLivePage) {
+    await startLiveASRMode(v, clickX, clickY);
+    return;
+  }
+  _liveFallback = false;
+  _jobDownloaded = false;
+  const _hostCap = await getHostVerdict(location.href);
+  if (_hostCap === 'bad') {
+    console.warn('[VocabRadar][asr] 站点整片下载已实证不可用（' + hostOf(location.href) +
+      '），跳过 job 直接实时采音');
+    await startLiveASRMode(v, clickX, clickY);
+    return;
+  }
+  if (_hostCap === 'ok') {
+    console.log('[VocabRadar][asr] 站点整片下载已实证可用（' + hostOf(location.href) +
+      '），跳过预采音直接提交整片 job');
+  } else {
+    await startDeferredLive(v);
   }
   const _root = getRoot();
   // 用户批评「谁给你的胆子清空asr结果的！那还要缓存干啥！」：
@@ -103,7 +289,11 @@ async function toggleASRStart(clickX, clickY) {
   const _panel0 = _root.querySelector('#beaver-subtitle-panel');
   if (!(_panel0 && _panel0.querySelector('.beaver-subs-cloud-btn'))) {
     const taken = await tryCloudForAsr();
-    if (taken) return;
+    if (taken) {
+      // 云端字幕已可用：不再需要实时兜底，丢弃预采音缓存。
+      if (_deferredLive) { _deferredLive = false; try { cancelLiveASR(); } catch (e) { /* ignore */ } }
+      return;
+    }
     // 云端没有或用户跳过：付费确认块可能占着面板——skipReplay 场景还原缓存字幕
     // （随后 ASR 保留它接续）；非 skipReplay 场景下方板随即被清空，无需还原
     if (skipReplay) rerenderPanelOnly();
@@ -160,6 +350,8 @@ async function toggleASRStart(clickX, clickY) {
       videoElement: v,
       skipReplay,
       onText: (seg) => {
+        // 整片下载+转写已产出字幕 → 不再需要实时兜底，丢弃预采音缓存。
+        if (_deferredLive) { _deferredLive = false; try { cancelLiveASR(); } catch (e) { /* ignore */ } }
         // appendASRSubtitle 为 async（getAnnotations 异步翻译），fire-and-forget + catch 防止 unhandledrejection
         appendASRSubtitle(seg).catch((e) => console.warn('[VocabRadar][asr][' + new Date().toLocaleTimeString('en-GB', { hour12: false }) + '.' + String(Date.now() % 1000).padStart(3, '0') + '] appendASRSubtitle 失败:', e));
       },
@@ -180,13 +372,64 @@ async function toggleASRStart(clickX, clickY) {
         } else if (s.status === 'stage') {
           console.log('[VocabRadar][asr][' + _t + ']', '[' + s.stage + ']', s.info || '');
           updateASRProgressFromStage(s);
+          // 下载阶段走通（取流完成）→ 该站点整片下载结论记 ok（第645次）。
+          //   只认“进入转写/完成”，下载中途失败才算站点不可用。
+          if (!_jobDownloaded && (s.stage === 'job-transcribe' || s.stage === 'gate-done')) {
+            _jobDownloaded = true;
+            noteHostOutcome(location.href, true).catch(() => { /* ignore */ });
+          }
+          // 任务完成（即使 0 段）：整片路径已确认，丢弃预采音缓存。
+          if (s.stage === 'gate-done' && _deferredLive) {
+            _deferredLive = false;
+            try { cancelLiveASR(); } catch (e) { /* ignore */ }
+          }
         }
       },
       onError: (err) => {
         console.warn('[VocabRadar][asr][' + new Date().toLocaleTimeString('en-GB', { hour12: false }) + '.' + String(Date.now() % 1000).padStart(3, '0') + '] ASR 错误:', err);
+        const code = err && err.code;
+        // 下载阶段就失败（未进入转写）→ 记一次站点不可用（连续两次才判 bad）。
+        if (code === 'JOB_FAILED' && !_jobDownloaded) {
+          noteHostOutcome(location.href, false, err && err.reason).catch(() => { /* ignore */ });
+        }
+        const canFallback = !_liveFallback && (code === 'JOB_FAILED' || code === 'JOB_SUBMIT_FAILED');
+        if (canFallback && _deferredLive) {
+          // 已从点击起缓存了音频：不再重开采集，直接把缓存全部送实时（不丢开头）。
+          _liveFallback = true;
+          _deferredLive = false;
+          _liveMode = true;
+          _asrUnsub = null;
+          const ok = flushLiveASR();
+          if (!ok) {
+            stopASRInternal();
+            startLiveASRMode(v, clickX, clickY).catch((e) => {
+              console.warn('[VocabRadar][asr] 实时回落失败:', e);
+              showASRProgress(t('asr.errorLabel'), String((e && e.message) || e).slice(0, 60));
+              setTimeout(() => { hideASRProgress(); }, 5000);
+            });
+            return;
+          }
+          setAsrActive(true);
+          setUserPickedASR(true);
+          setSizeFrozen(true);
+          showASRProgress(t('liveAsr.title'), t('liveAsr.capturing'));
+          console.warn('[VocabRadar][asr] 下载不可用，缓存转实时:', ok);
+          return;
+        }
         // asr-client 的 onError 仅在终态触发（backend job failed / job 丢失且重提失败），
         //   lib 层轮询已停，此处必须同步复位按钮态（否则按钮卡在 active）
         stopASRInternal();
+        if (canFallback) {
+          // 没有预采音缓存（采集失败/不支持）：按旧路径重新开实时。
+          _liveFallback = true;
+          console.warn('[VocabRadar][asr] job 不可用，回落实时采音:', String(err && (err.reason || err.message) || err));
+          startLiveASRMode(v, clickX, clickY).catch((e) => {
+            console.warn('[VocabRadar][asr] 实时回落失败:', e);
+            showASRProgress(t('asr.errorLabel'), String((e && e.message) || e).slice(0, 60));
+            setTimeout(() => { hideASRProgress(); }, 5000);
+          });
+          return;
+        }
         // 进度条显示错误 5 秒后收起（stopASRInternal 已置非 active，不能再用 isASRActive 守卫，否则永不隐藏）
         showASRProgress(t('asr.errorLabel'), String(err.message || err).slice(0, 60));
         setTimeout(() => { hideASRProgress(); }, 5000);
@@ -206,10 +449,31 @@ async function toggleASRStart(clickX, clickY) {
     const msg = String(e.message || e);
     // 扩展上下文失效（扩展被重载/更新后旧 content script 仍在页面上）
     if (msg.includes('CONTEXT_INVALIDATED') || msg.includes('Extension context invalidated')) {
+      if (_deferredLive) { _deferredLive = false; try { cancelLiveASR(); } catch (e2) { /* ignore */ } }
       toast(t('asr.ctxInvalidated'), { x: clickX, y: clickY, error: true, duration: 10000 });
       stopASRInternal();
       return;
     }
+    // 提交失败但已从点击起缓存了音频：立即转实时（不丢开头）；backend 失联除外。
+    if (_deferredLive && e.code !== 'BACKEND_UNAVAILABLE'
+        && !msg.startsWith('backend not available') && !msg.startsWith('无后端')) {
+      _deferredLive = false;
+      _liveMode = true;
+      _asrUnsub = null;
+      if (!flushLiveASR()) {
+        stopASRInternal();
+        startLiveASRMode(v, clickX, clickY).catch((e2) => {
+          console.warn('[VocabRadar][asr] 实时回落失败:', e2);
+        });
+        return;
+      }
+      setAsrActive(true);
+      setUserPickedASR(true);
+      setSizeFrozen(true);
+      showASRProgress(t('liveAsr.title'), t('liveAsr.capturing'));
+      return;
+    }
+    if (_deferredLive) { _deferredLive = false; try { cancelLiveASR(); } catch (e2) { /* ignore */ } }
     // 用户要求"整个处理不了直接不显示窗口，别现眼"：ASR 启动失败（如无音轨）
     // 静默退出，仅控制台保留 warn 日志供诊断。
     // backend 是唯一路径，其不可用须如实报错引导（用户裁定）；报错文案已本地化
@@ -235,13 +499,22 @@ export function stopASRInternal(skipRestore) {
   const _caller = _stack ? _stack.split('\n').slice(2, 5).map(s => s.trim()).join(' <- ') : 'unknown';
   console.log('[VocabRadar][asr][' + new Date().toLocaleTimeString('en-GB', { hour12: false }) + '.' + String(Date.now() % 1000).padStart(3, '0') + '] stopASRInternal 被调用, skipRestore=' + !!skipRestore + ', 调用来源: ' + _caller);
   // P3 分流快照：必须在 stopASR() 之前取（stopJobPolling 即清 jobId）
-  const _jobHandoff = getJobHandoff();
+  //   P2 实时模式无 job，跳过快照与 stopASR（实时用 stopLiveASR）
+  if (_deferredLive) {
+    _deferredLive = false;
+    try { cancelLiveASR(); } catch (e) { /* ignore */ }
+  }
+  const _live = _liveMode;
+  _liveMode = false;
+  if (_live) { try { setDisplayTimeBase(0); } catch (e) { /* ignore */ } }
+  const _jobHandoff = _live ? null : getJobHandoff();
   if (_asrUnsub) { try { _asrUnsub(); } catch (e) { /* ignore */ } _asrUnsub = null; }
-  try { stopASR(); } catch (e) { /* ignore */ }
+  try { if (_live) stopLiveASR(); else stopASR(); } catch (e) { /* ignore */ }
   setAsrActive(false);
   // P3 用户令：只有完整识别的字幕才合格——任务进行中交接 SW 续拉到完整；
   // 已完成的就地收割入库（自动共享开关在字幕库页顶，由作者判定上传）
-  onAsrStopped(_jobHandoff);
+  // 实时采音（P2）无 backend job，不交接、不入库（结果只上屏）。
+  if (!_live) onAsrStopped(_jobHandoff);
   // 卸载播放闸门；若暂停由闸门所为则恢复播放（不把用户卡在暂停态）
   uninstallPlaybackGate(true);
   // ASR 停止后清除用户选中标记，后续 setTracks 可正常按 pickedIndex 选轨

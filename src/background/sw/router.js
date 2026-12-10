@@ -14,7 +14,8 @@ import { handleAsrLlmFile, handleSegmentByLlm } from './asr.js';
 import { handleLlmChat, handleLlmTranslate, handleLlmLookup } from './llm.js';
 import {
   handleFetchSubtitle, submitAsrJobOnce, handleAsrJobPoll, handleYtdlSubtitles,
-  handleFetchUrl, handleFetchText
+  handleFetchUrl, handleFetchText, handleAsrLiveOpen, handleAsrLiveAudio,
+  handleAsrLivePoll, handleAsrLiveFinish, handleAsrLiveClose, handleAsrLiveList
 } from './backend.js';
 import { wfFetchMemoized, wfLangsMemoized } from './wf.js';
 
@@ -131,6 +132,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'ASR_JOB_POLL':
       // 任务增量轮询——GET /api/asr/jobs/<id>?after=N（下载/转写进度+新增段）
       handleAsrJobPoll(msg.id, msg.after)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'ASR_LIVE_OPEN':
+      handleAsrLiveOpen(msg)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'ASR_LIVE_AUDIO':
+      handleAsrLiveAudio(msg)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'ASR_LIVE_POLL':
+      handleAsrLivePoll(msg)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'ASR_LIVE_FINISH':
+      handleAsrLiveFinish(msg)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'ASR_LIVE_CLOSE':
+      handleAsrLiveClose(msg)
+        .then((r) => sendResponse(r))
+        .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+      return true;
+    case 'ASR_LIVE_LIST':
+      handleAsrLiveList()
         .then((r) => sendResponse(r))
         .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
       return true;

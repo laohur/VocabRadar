@@ -96,6 +96,21 @@ export const DICT = {
     'asr.ctxInvalidated': 'Extension updated — reload this page (F5), then retry ASR',
     // 20261014 用户令：backend 不可用报错走 i18n（原硬编码中文在 asr-client 抛错，不跟语言）
     'asr.backendUnavailable': 'backend not available ({reason}) — please login or start the backend service',
+    // 第630次：实时字幕（直播）界面文案——跟随 uiLanguage，禁止硬编码中文
+    'liveAsr.title': 'Live captions',
+    'liveAsr.preparing': 'Preparing…',
+    'liveAsr.capturing': 'Capturing page audio…',
+    'liveAsr.audioReady': 'Audio connected',
+    'liveAsr.paused': 'Video paused',
+    'liveAsr.resumed': 'Resuming recognition',
+    'liveAsr.rateChanged': 'Playback speed changed, realigning timeline',
+    'liveAsr.seeked': 'Seeked, realigning timeline',
+    'liveAsr.ended': 'Video ended',
+    'liveAsr.silent': 'Page audio is silent (check whether the tab is muted)',
+    'liveAsr.behind': 'Recognition is {sec}s behind, catching up',
+    'liveAsr.dropped': 'Falling behind, skipped one audio block',
+    'liveAsr.segmentFailed': 'This segment failed: {reason}',
+    'liveAsr.newCaption': 'New caption recognized',
     // 第一百一十三次：录制工作流与回退提示——第398次：录制工作流（recordOffer/recBtn/backBtn/
     //   recording/recordingUntilEnd/recSavedForAsr/recStop/longWarn）随录音工作流一并退役
     'btn.settings': 'Settings',

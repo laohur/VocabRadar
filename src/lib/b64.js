@@ -21,3 +21,18 @@ export function b64ToU8(b64) {
   for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
   return u8;
 }
+
+/**
+ * Uint8Array → base64（内容脚本 → SW 传二进制的统一入口）
+ * 背景同上：扩展消息默认 JSON 序列化，ArrayBuffer 会变空对象；音频段一律
+ * base64。分块 fromCharCode，防 apply 参数上限栈溢出。
+ * @param {Uint8Array} u8
+ * @returns {string}
+ */
+export function u8ToB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) {
+    s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  }
+  return btoa(s);
+}

@@ -184,7 +184,7 @@ const ZH = {
   'GGUF file name (stored in backend/models/)': 'GGUF 文件名（存放于 backend/models/）',
   'HF repo (empty = locate only, no auto-download)': 'HF 仓库（留空＝只查找不自动下载）',
   'VAD (blank = family default)': 'VAD（留空按模型家族默认）',
-  'Family default (whisper/qwen3 on, moss off)': '按家族默认（whisper/qwen3 开，moss 关）',
+  'Family default (whisper/qwen3/voxtral on, moss off)': '按家族默认（whisper/qwen3/voxtral 开，moss 关）',
   'Max window seconds (blank = family default)': '单窗最长秒数（留空按家族默认）',
   'Diarize (speaker labels; blank = off)': '说话人分离（留空＝关）',
   'Off (default)': '关（默认）',

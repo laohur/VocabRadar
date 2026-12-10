@@ -34,6 +34,7 @@ concurrent_fragment_downloads=4（yt-dlp -N，HLS/DASH 分片并发，官方建�
 """
 
 import glob
+import json
 import logging
 import os
 import re
@@ -156,6 +157,27 @@ def _ensure_ffmpeg():
 # 失败失效现取」：jar 存在先用（统一走 _extract_info），yt-dlp 报错删 jar
 # 现取重试一次，成功回写。jar 含会话 cookie 明文，置于 backend/cache/ 不出目录。
 _COOKIE_CACHE = os.path.join(config.CACHE_DIR, "ytdl-cookies.txt")
+
+# cookie 直读失败的典型报错（Windows Chrome 系 App-Bound Encryption 尤甚）：
+# 这类失败不是「视频需要登录」，换无 cookie 直连常能成（多数公开视频无需登录）。
+_COOKIE_ERR_HINTS = (
+    "could not copy", "cookie database", "app-bound", "failed to decrypt",
+    "unable to get cookies", "cookiesfrombrowser",
+)
+
+
+def _looks_cookie_err(e):
+    """错误文本是否属于浏览器 cookie 库读取/解密失败（第653次）。"""
+    s = str(e).lower()
+    return any(h in s for h in _COOKIE_ERR_HINTS)
+
+
+def _strip_cookies(opts):
+    """去掉 cookiefile/cookiesfrombrowser 的 opts 副本（无 cookie 直连尝试）。"""
+    out = dict(opts)
+    out.pop("cookiefile", None)
+    out.pop("cookiesfrombrowser", None)
+    return out
 
 
 def _get_cookiefile():
@@ -302,6 +324,17 @@ def _extract_info(make_opts, url, download=False):
             _save_cookie_cache(opts, ydl.cookiejar)
         return info
     except yt_dlp.utils.YoutubeDLError as e:
+        if _looks_cookie_err(e) and (opts.get("cookiesfrombrowser")
+                                     or opts.get("cookiefile")):
+            # cookie 库读取失败（如 Windows App-Bound Encryption）：换无 cookie
+            # 直连再试一次——公开视频多数不需要登录，避免直接判死。
+            log.warning("yt-dlp cookie 不可用（%s），改无 cookie 直连重试：%s",
+                        str(e)[:160], url)
+            if opts.get("cookiefile") == _COOKIE_CACHE:
+                _drop_cookie_cache()   # 旧 jar 已证明读不动，删掉免反复踩
+            with yt_dlp.YoutubeDL(_strip_cookies(opts)) as ydl:
+                info = ydl.extract_info(url, download=download)
+                return info
         if opts.get("cookiefile") != _COOKIE_CACHE:
             raise  # 非旧缓存路径：不重试，原样上抛
         log.warning("yt-dlp 旧 jar 首试失败（%s），删 jar 现取浏览器 cookie 重试：%s",
@@ -309,9 +342,18 @@ def _extract_info(make_opts, url, download=False):
         _drop_cookie_cache()  # 旧 jar 失效/损坏：删掉，现取重试一次
     opts = make_opts(True)
     log.info("yt-dlp 重试 %s（cookie: %s）", url, _cookie_mode(opts))
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=download)
-        _save_cookie_cache(opts, ydl.cookiejar)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=download)
+            _save_cookie_cache(opts, ydl.cookiejar)
+        return info
+    except yt_dlp.utils.YoutubeDLError as e2:
+        if _looks_cookie_err(e2) and opts.get("cookiesfrombrowser"):
+            log.warning("yt-dlp 现取浏览器 cookie 失败（%s），改无 cookie 直连：%s",
+                        str(e2)[:160], url)
+            with yt_dlp.YoutubeDL(_strip_cookies(opts)) as ydl:
+                return ydl.extract_info(url, download=download)
+        raise
     return info
 
 
@@ -412,24 +454,33 @@ def subtitles(url, lang=None):
         lang = info.get("language") or ""  # 默认原声语言，无则 _pick_track 落首个
     kind = "manual"
     key, track = _pick_track(manual, lang)
-    vtt_url = _vtt_url(track)
-    if vtt_url is None:  # 手动轨无 vtt（罕见）：同 lang 策略回退自动轨
+    sub_url, ext = _track_url(track)
+    if sub_url is None:  # 手动轨无可解析格式：同 lang 策略回退自动轨
         kind = "auto"
         key, track = _pick_track(auto, lang)
-        vtt_url = _vtt_url(track)
-    if vtt_url is None:
-        raise RuntimeError("字幕轨无 vtt 格式，暂不支持解析")
-    req = urllib.request.Request(vtt_url, headers={
+        sub_url, ext = _track_url(track)
+    if sub_url is None:
+        avail = sorted({str(t.get("ext") or "?").lower()
+                        for d in (manual, auto) for tr in d.values()
+                        for t in (tr or [])})
+        exts = "/".join(avail) or "空"
+        raise RuntimeError(f"字幕轨无可解析格式（{exts}）")
+    req = urllib.request.Request(sub_url, headers={
         "User-Agent": _HTTP_HEADERS["User-Agent"]})
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             content = resp.read().decode("utf-8", "replace")
     except OSError as e:  # HTTPError/URLError 均为 OSError 子类
-        raise RuntimeError(f"字幕 vtt 抓取失败：{e}") from e
+        raise RuntimeError(f"字幕 {ext} 抓取失败：{e}") from e
+    try:
+        cues = _to_cues(content, ext)
+    except ValueError as e:  # 解析失败不影响其余兜底路径判断
+        raise RuntimeError(f"字幕 {ext} 解析失败：{e}") from e
     return {
         "lang": key,
         "kind": kind,  # manual=站方手动轨 auto=机器生成
-        "cues": _vtt_to_cues(content),
+        "cues": cues,
+        "format": ext,
         "available": {"manual": list(manual), "auto": list(auto)},
         # 第437次方案A：asr_job 官方字幕直出写缓存用（条目 video_id 字段）
         "video_id": info.get("id"),
@@ -460,12 +511,32 @@ def _pick_track(tracks, lang):
     return k, tracks[k]
 
 
-def _vtt_url(track_list):
-    """同轨多格式条目里取 vtt（json3/srv 等格式解析未支持）。"""
+# 可解析字幕格式及优先级（第654次）：YouTube 越来越多只给 json3/srv，
+# 没有 vtt 时不再直接判死。
+_SUB_EXTS = ("vtt", "json3", "srv3", "srv1")
+
+
+def _track_url(track_list):
+    """同轨多格式条目里按 _SUB_EXTS 优先级取 (url, ext)；都无则 (None, None)。"""
+    by_ext = {}
     for t in track_list or []:
-        if t.get("ext") == "vtt":
-            return t.get("url")
-    return None
+        e = str(t.get("ext") or "").lower()
+        if e in _SUB_EXTS and t.get("url") and e not in by_ext:
+            by_ext[e] = t["url"]
+    for e in _SUB_EXTS:
+        if e in by_ext:
+            return by_ext[e], e
+    return None, None
+
+
+def _to_cues(content, ext):
+    """按格式分发解析为 [{start,end,text}]（秒）。"""
+    ext = (ext or "").lower()
+    if ext == "json3":
+        return _json3_to_cues(content)
+    if ext.startswith("srv"):
+        return _srv_to_cues(content)
+    return _vtt_to_cues(content)
 
 
 _VTT_TS = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d{2})\.(\d{3})")
@@ -478,6 +549,68 @@ def _vtt_sec(ts):
         return None
     h, mnt, s, ms = m.groups()
     return int(h or 0) * 3600 + int(mnt) * 60 + int(s) + int(ms) / 1000.0
+
+
+def _merge_rolling(rows):
+    """滚动帧/相邻同文合并：后条文本以存条开头→续写（start 不变 end 推后），
+    反向前缀则丢弃。vtt/json3/srv 共用。rows=[[start,end,text]]。"""
+    out = []
+    for st, en, t in rows:
+        if not t:
+            continue
+        if out and t.startswith(out[-1][2]):
+            out[-1][1] = en
+            out[-1][2] = t
+        elif not (out and out[-1][2].startswith(t)):
+            out.append([st, en, t])
+    return [{"start": c[0], "end": c[1], "text": c[2]} for c in out]
+
+
+def _json3_to_cues(content):
+    """YouTube timedtext json3（wireMagic=pb3）：events[].segs[].utf8 拼接；
+    aAppend=1 的滚动帧靠 _merge_rolling 归并。"""
+    try:
+        data = json.loads(content)
+    except ValueError as e:
+        raise ValueError(f"json 非法：{e}") from e
+    rows = []
+    for ev in data.get("events") or []:
+        st = int(ev.get("tStartMs") or 0) / 1000.0
+        dur = int(ev.get("dDurationMs") or 0) / 1000.0
+        txt = "".join(str(seg.get("utf8") or "")
+                       for seg in ev.get("segs") or []).strip()
+        if not txt:
+            continue
+        en = st + dur if dur > 0 else st
+        if ev.get("aAppend") == 1 and rows:
+            # 滚动帧只带增量词：拼到上一条并推后结束时间
+            rows[-1][2] += txt
+            rows[-1][1] = en
+        else:
+            rows.append([st, en, txt.replace("\r", " ")])
+    return _merge_rolling(rows)
+
+
+def _srv_to_cues(content):
+    """YouTube srv1/srv3 XML：<text start dur> 条目，实体由 ElementTree 解码。"""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError as e:
+        raise ValueError(f"xml 非法：{e}") from e
+    rows = []
+    for el in root.iter():
+        if el.tag.split("}")[-1] != "text":
+            continue
+        try:
+            st = float(el.get("start") or 0)
+            dur = float(el.get("dur") or 0)
+        except (TypeError, ValueError):
+            continue
+        txt = " ".join("".join(el.itertext()).split())
+        if txt:
+            rows.append([st, st + dur if dur > 0 else st, txt])
+    return _merge_rolling(rows)
 
 
 def _vtt_to_cues(content):
@@ -501,16 +634,7 @@ def _vtt_to_cues(content):
             text_line = s  # 逐行覆盖：滚动帧末行最完整
         if start is not None and text_line:
             raw.append((start, end, re.sub(r"<[^>]+>", "", text_line).strip()))
-    out = []
-    for st, en, t in raw:
-        if not t:
-            continue
-        if out and t.startswith(out[-1][2]):
-            out[-1][1] = en
-            out[-1][2] = t
-        elif not (out and out[-1][2].startswith(t)):
-            out.append([st, en, t])
-    return [{"start": c[0], "end": c[1], "text": c[2]} for c in out]
+    return _merge_rolling(raw)
 
 
 def download(url, fmt=None, height=None, abr=None):

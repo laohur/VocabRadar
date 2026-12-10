@@ -93,6 +93,8 @@ let _activeSubIdx = -1;       // 当前激活字幕索引
 //   此前滑动窗口固定 5 个槽位，用户无法查看完整字幕列表。改为全量渲染所有字幕，
 //   面板区域 overflow-y:auto 支持滚动，highlightCurrent 仅负责高亮当前行。
 let _windowSlots = [];        // 保留变量名兼容旧代码
+let _liveTailEls = [];        // 实时未定稿尾行（每次轮询整体替换，不进入 ref）
+let _liveTailKey = '';
 let _windowSize = 0;          // 全量渲染模式下窗口大小为 0
 let _annotationsCache = new Map();  // sub对象 -> annotations Promise 缓存（按需获取，避免重复查词）
 // _annotationsCache 改存 Promise（原存 Array）。
@@ -927,6 +929,21 @@ function scrollCenter(panel, slotRect, panelRect) {
     - panelRect.height / 2 + slotRect.height / 2;
 }
 
+// 第656次（用户报"字幕不能自动滚动到最新"）：ASR 段的时间轴比 currentTime
+//   晚约一个 delay token（≈0.5s），highlightCurrent 按 [start,end) 反查经常
+//   time>最后一行 end 而早退，从不滚动。实时字幕改为「贴底跟随」：新段到达时
+//   若用户没往回翻（面板已在底部附近），就把面板滚到最底。用户手动上翻阅读
+//   历史时不抢滚动条。
+const STICK_BOTTOM_TOL_PX = 48;
+function isPanelNearBottom(panel) {
+  return panel.scrollHeight - panel.scrollTop - panel.clientHeight
+    <= STICK_BOTTOM_TOL_PX;
+}
+function stickPanelToBottom(panel) {
+  if (!panel) return;
+  panel.scrollTop = panel.scrollHeight;
+}
+
 // === 高亮当前字幕（全量渲染模式）===
 // 全量渲染模式下，所有字幕已渲染到 DOM，highlightCurrent 仅负责高亮当前行并滚动到可视区。
 // 用户要求"字幕应当可以滚动查看全部"。
@@ -1690,6 +1707,40 @@ export async function onCommentClick() {
 // 用户反馈"字幕要按照时间顺序，不是识别顺序"。
 // 此前直接 push 到末尾，若识别段乱序到达（如 Whisper 处理时间差异），字幕顺序错乱。
 // 按 start 时间二分查找插入位置，保持 getSubtitlesRef() 有序。
+/** 实时未定稿尾段：只做面板展示（不写 getSubtitlesRef，不进缓存）。
+ *  每次轮询整体替换；已定稿段由 appendASRSubtitle 正常追加。 */
+export function setLiveTail(items) {
+  const panel = getRoot() && getRoot().querySelector('#beaver-subtitle-panel');
+  if (!panel) return;
+  const stick = isPanelNearBottom(panel);
+  const list = (Array.isArray(items) ? items : [])
+    .filter((s) => s && String(s.text || '').trim())
+    .sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0));
+  const key = list.map((s) => (Number(s.start) || 0).toFixed(2) + ':'
+    + String(s.text)).join('|');
+  if (key === _liveTailKey && _liveTailEls.length
+      && panel.contains(_liveTailEls[0])) return;
+  _liveTailKey = key;
+  for (const el of _liveTailEls) { try { el.remove(); } catch (e) { /* ignore */ } }
+  _liveTailEls = [];
+  for (const it of list) {
+    const slot = createEmptySlot();
+    slot.classList.add('beaver-sub-live');
+    const start = Number(it.start) || 0;
+    slot.querySelector('.beaver-sub-time').textContent = formatTime(start) + '\u00a0\u00a0';
+    slot.querySelector('.beaver-sub-content').textContent = String(it.text);
+    panel.appendChild(slot);
+    _liveTailEls.push(slot);
+  }
+  if (stick) stickPanelToBottom(panel);
+}
+
+export function clearLiveTail() {
+  _liveTailKey = '';
+  for (const el of _liveTailEls) { try { el.remove(); } catch (e) { /* ignore */ } }
+  _liveTailEls = [];
+}
+
 export async function appendASRSubtitle(seg) {
   if (!getRoot() || !seg || !seg.text) return;
   // 首批 ASR 结果到达 → 自动展开一次（启动折叠态的解除）
@@ -1755,6 +1806,8 @@ export async function appendASRSubtitle(seg) {
 
   // 全量渲染模式：直接创建字幕条目并追加到面板
   const panel = getRoot().querySelector('#beaver-subtitle-panel');
+  // 第656次：插入前记住是否贴底（用户没上翻才跟随滚动）
+  const followBottom = panel ? isPanelNearBottom(panel) : false;
   if (panel) {
     // ASR 前台一直无更新的分支空洞：加载占位在场或尚无任何槽位
     //   都强制走全量渲染。此前外层"占位||无槽位"、内层再判"无槽位"，组合出
@@ -1826,6 +1879,9 @@ export async function appendASRSubtitle(seg) {
   if (getActiveVideo() && _windowSlots.length > 0) {
     try { highlightCurrent(getActiveVideo().currentTime, 'center'); } catch (e) { /* ignore */ }
   }
+  // 第656次：实时段时间轴略落后 currentTime，highlightCurrent 常无命中行而
+  //   早退（不滚动）。此处在用户原本贴底时强制贴到最新一行。
+  if (followBottom) stickPanelToBottom(panel);
 
   // ==== 异步段：生词注释收集+诊断（纯数据侧，DOM 顺序已定，不再影响上屏顺序）====
   // 统一入口 collectAnnotations，避免与渲染槽位竞态覆盖缓存

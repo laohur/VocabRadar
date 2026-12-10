@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """transcribe.cpp 统一 ASR 适配器（2026-10-29 用户裁定：后端统一 transcribe.cpp，
-卡片驱动三模型，移除 faster-whisper）。
+卡片驱动四模型，移除 faster-whisper）。
 
-- 三内置卡（config.asr.cards，builtin 只读，方案 docs/plan-transcribe-cpp统一ASR.md）：
+- 四内置卡（config.asr.cards，builtin 只读，方案 docs/plan-transcribe-cpp统一ASR.md）：
   whisper-large-v3-turbo（默认；段级时间戳；vad=on，窗上限 60s）/
   qwen3asr-1.7B（无时间戳——窗界即字幕时间轴；vad=on，窗上限 30s：韩语
   >30s 末尾幻觉为模型已知问题，如实透出不遮蔽）/ moss（段级时间戳 + 唯一
-  说话人分离；vad=off 整段直送原生 framing；diarize=on）。
+  说话人分离；vad=off 整段直送原生 framing；diarize=on）/ voxtral-realtime-4b
+  （Mistral Voxtral-Mini-4B-Realtime，Apache-2.0；无时间戳——窗界即字幕
+  时间轴；vad=on，窗上限 30s；13 语（离线 run 不返回检测语言，language 为空）；
+  引擎侧 supports_streaming，
+  但本扩展实时路是第648次裁定的固定 10s 硬切，卡片只按窗转写接入）。
 - 运行时：pip `transcribe-cpp` + `transcribe-cpp-native`（两包版本须一致）。
   backend="auto" 自动择优（Vulkan/Metal/CPU）。0.x 限制：一个 Model 同时仅
   一个 run 在飞 → TcHandle 卡级串行锁；VAD Model 引擎级常驻 + 模块级锁
@@ -21,14 +25,14 @@
   资产               ensure_card_gguf / download_card_gguf / ensure_vad_gguf
                      （hf → hf-mirror 双源 + 坏源记忆，落 backend/models/，
                      .gitignore 已盖；显式配置路径只查找不代下）
-- qwen3 无时间戳（capabilities.max_timestamp_kind='none'）：识别返回段不具
-  可信时间轴，逐窗拼一段 {start=窗起, end=窗终, text}——VAD 切窗的窗界即
-  其字幕时间轴（与裁定「其他两个模型默认 VAD 切分」互为因果）。
+- qwen3/voxtral 无时间戳（capabilities.max_timestamp_kind='none'）：识别
+  返回段不具可信时间轴，逐窗拼一段 {start=窗起, end=窗终, text}——VAD 切窗
+  的窗界即其字幕时间轴（与裁定「其他模型默认 VAD 切分」互为因果）。
 - 说话人：仅 moss 卡 diarize="on"，段带 speaker（int ≥0；-1/缺失不透出，
   下游按可选字段语义兼容）。diarize 参数按卡上 diarize_capable 快照决定
   是否下发（快照由 _FAMILY_DIARIZE_CTL 按 family 强制写入——仅 moss 真值；
-  whisper/qwen3 不支持该开关不下发，2026-10-29 用户裁定：三模型能力静态
-  已知，不做运行时 supports 探测）。
+  whisper/qwen3/voxtral 不支持该开关不下发，2026-10-29 用户裁定：模型能力
+  静态已知，不做运行时 supports 探测）。
 - VAD gguf 是引擎组件不设卡（handy-computer/silero-vad-v6.2-gguf，1.2MB，
   以 VAD role 加载；注意 VAD 角色模型读 capabilities 抛 UnsupportedRole，
   属预期，须容错）。缺省参数取 native（Silero get_speech_timestamps）口径；
@@ -55,23 +59,35 @@ VAD_GGUF_NAME = "silero-vad-v6.2-F32.gguf"
 _VAD_REPO = "handy-computer/silero-vad-v6.2-gguf"
 
 # 卡 family 合法集（normalize_card 校验）
-CARD_FAMILIES = ("whisper", "qwen3", "moss")
+CARD_FAMILIES = ("whisper", "qwen3", "moss", "voxtral")
+# 无时间戳 family（native max_timestamp_kind='none'）：必须显式 timestamps="none"，
+# 否则 transcribe_run 报 unsupported timestamp granularity（status 12）；
+# 段输出退化为整窗一段（见 TcHandle._collect）。
+_NO_TS_FAMILIES = ("qwen3", "voxtral")
+
+# 真流式 family（引擎原生 delay-token stream；实时会话走 native 路，非窗转写）。
+_STREAM_FAMILIES = ("voxtral",)
+# transcribe.cpp 对 num_delay_tokens 的合法集（实测黑盒）：1..15 与 30；
+# 16–29、32+ 上游直接 InvalidArgument，不静默钳制。
+_DELAY_TOKENS_CHOICES = tuple(range(1, 16)) + (30,)
 # VAD 参数白名单（VadSession.run 六参，越界键丢弃）
 VAD_PARAM_KEYS = ("threshold", "neg_threshold", "min_speech_ms",
                   "min_silence_ms", "speech_pad_ms", "max_speech_ms")
 # family 缺省（用户裁定：moss 不用 VAD，其余默认 VAD）
-_FAMILY_VAD = {"whisper": "on", "qwen3": "on", "moss": "off"}
+_FAMILY_VAD = {"whisper": "on", "qwen3": "on", "moss": "off", "voxtral": "on"}
 # family 缺省窗上限：qwen3 30s（韩语 >30s 末尾幻觉，模型已知问题）；
+# voxtral 30s（自回归音频 LLM，窗大解码慢且无段内时间戳，收益仅少切几刀）；
 # whisper 60s；moss vad=off 不切窗（整段直送），仅当自定义 vad=on 时适用
-_FAMILY_WINDOW = {"whisper": 60, "qwen3": 30, "moss": 60}
+_FAMILY_WINDOW = {"whisper": 60, "qwen3": 30, "moss": 60, "voxtral": 30}
 
-# family 静态能力（2026-10-29 用户裁定：就三模型，能力已知，不做运行时
-# supports 探测）：transcribe.cpp 的 diarization 控制仅 moss 支持——
+# family 静态能力（2026-10-29 用户裁定：能力已知，不做运行时 supports
+# 探测）：transcribe.cpp 的 diarization 控制仅 moss 支持——
 # whisper/qwen3 传 diarize 会被 native 层忽略且每次 run 打一条 does not
 # support 提示。此表是能力唯一事实源；卡上 diarize_capable 为其快照
 # （normalize_card 按 family 强制写入，用户声明无效），运行时读卡快照、
 # 缺键（手改 config 绕过 normalize）查表兜底。
-_FAMILY_DIARIZE_CTL = {"moss": True, "whisper": False, "qwen3": False}
+_FAMILY_DIARIZE_CTL = {"moss": True, "whisper": False, "qwen3": False,
+                       "voxtral": False}
 
 # 第564次窗口合并（自 asr_job 移入）：相邻覆盖间隔 < 此值且合并后 ≤max_sec
 # 先并入同窗。VAD min_silence 默认 2s + 两端 speech_pad 400ms，残留间隔
@@ -484,12 +500,47 @@ def split_windows(coverage, audio, sr=16000, max_sec=60.0):
 # ---- 按卡句柄 ----
 
 
+def card_stream_capable(card):
+    """卡 family 是否支持引擎原生实时流（静态能力表，同 diarize 口径）。"""
+    return (bool(card)
+            and str((card or {}).get("family") or "") in _STREAM_FAMILIES)
+
+
+class NativeStream:
+    """TcHandle 上的原生实时流包装（transcribe.cpp Stream 薄封装）。
+
+    持有句柄 `_lock` 直到 reset：流式期间独占该卡，同卡批式转写排队等待，
+    避开原生「一个 Model 同时一个流在飞」的 Busy。调用方在结束/异常时 reset。"""
+
+    def __init__(self, handle, raw, delay_tokens, min_decode_interval_ms):
+        self.handle = handle
+        self.raw = raw
+        self.delay_tokens = int(delay_tokens)
+        self.min_decode_interval_ms = min_decode_interval_ms
+
+    def feed(self, pcm):
+        return self.raw.feed(pcm)
+
+    def finalize(self):
+        return self.raw.finalize()
+
+    def text(self):
+        return self.raw.text()
+
+    def reset(self):
+        try:
+            self.raw.reset()
+        finally:
+            self.handle._lock.release()
+
+
 class TcHandle:
     """按卡加载的 transcribe.cpp 句柄（AsrEngine 属主持有，job/api 路共用）。
 
     0.x 一个 Model 同时仅一个 run 在飞 → _lock 串行本卡转写；VAD Model
     引擎级共享（vad_coverage 自带锁）。段输出绝对秒 {start,end,text[,
-    speaker]}——扩展端契约不变。"""
+    speaker]}——扩展端契约不变。原生实时流（open_native_stream）持同一
+    _lock 至 reset，故流式期间批式转写排队而不撞原生单飞限制。"""
 
     def __init__(self, card, model):
         self.card = card
@@ -518,29 +569,29 @@ class TcHandle:
         self._tc = None
 
     def _run_options(self):
-        """卡 → transcribe 运行参数：qwen3 无时间戳显式 timestamps="none"
+        """卡 → transcribe 运行参数：qwen3/voxtral 无时间戳显式 timestamps="none"
         （其余段级）；diarize 仅对支持的 family 下发（静态能力表，仅
-        moss）——whisper/qwen3 不传（native 层不支持该开关，连 off 都
-        每次打提示），不传即模型默认行为。"""
+        moss）——whisper/qwen3/voxtral 不传（native 层不支持该开关，连 off
+        都每次打提示），不传即模型默认行为。"""
         opts = {
-            "timestamps": "none" if self.card["family"] == "qwen3"
-                          else "segment",
+            "timestamps": ("none" if self.card["family"] in _NO_TS_FAMILIES
+                           else "segment"),
         }
         if self.diarize_capable:
             opts["diarize"] = self.card["diarize"]
         return opts
 
     def _collect(self, result, offset, window=None, on_segment=None):
-        """Result → 段列表（绝对轴）。qwen3 无时间戳：整窗拼一段
-        {start=窗起, end=窗终}；其余卡段级时间戳平移回绝对轴。moss 卡
+        """Result → 段列表（绝对轴）。无时间戳 family（qwen3/voxtral）：整窗
+        拼一段 {start=窗起, end=窗终}；其余卡段级时间戳平移回绝对轴。moss 卡
         diarize=on 段带 speaker（int ≥0；-1/缺失不透出）。"""
-        qwen3 = self.card["family"] == "qwen3"
+        no_ts = self.card["family"] in _NO_TS_FAMILIES
         out = []
         for seg in (getattr(result, "segments", None) or []):
             text = (getattr(seg, "text", "") or "").strip()
             if not text:
                 continue
-            if qwen3:
+            if no_ts:
                 item = {"start": round(window[0], 3), "end": round(window[1], 3)}
             else:
                 t0 = (getattr(seg, "t0_ms", 0) or 0) / 1000.0
@@ -557,21 +608,90 @@ class TcHandle:
                 on_segment(item)
         return out
 
-    def transcribe_window(self, audio, sr, start, end, language=None):
-        """窗转写：audio 为 16k float32 全片，切 [start,end) 送识别，段绝对
-        时间轴返回。窗内单次 run（卡级串行锁内），失败异常上抛（job 路
-        单窗失败不废任务由调用方兜）。"""
+    def _run_transcribe(self, pcm, language, label):
+        """单次 transcribe.cpp run（卡级串行锁内）。
+
+        第647次：LLM 系卡（qwen3/moss 自回归解码）在特定音频上会在 EOS 前
+        撞到生成上限，native 报 OutputTruncated（status 18；OutputRepetition
+        是其子类）。库契约把部分转写挂在异常 partial_result 上、明确属可恢复
+        状态（errors.py:125 / __init__.py:1571）——此处按契约降级取部分转写，
+        不让一窗触顶废掉整条实时会话/整片 job。不遮蔽：warning 记卡/位置/异常
+        类型/部分字数；仅当 partial 缺失（库未兑现契约）返回 None 交由调用方
+        按空段处理。其余异常原样上抛，留调用方既有重试/失败语义。"""
+        opts = self._run_options()
+        truncated = None
+        r = None
+        with self._lock:
+            try:
+                r = self._tc.transcribe(self.model, pcm, language=language, **opts)
+            except self._tc.OutputTruncated as e:
+                truncated = e
+                r = getattr(e, "partial_result", None)
+        if truncated is not None:
+            n = len(getattr(r, "text", "") or "") if r is not None else 0
+            log.warning("ASR 卡 %s %s 解码触顶（%s），取部分转写 %d 字继续"
+                        "（尾部可能不完整）：%s", self.name, label,
+                        type(truncated).__name__, n, str(truncated)[:160])
+        if r is None:
+            return None
+        self.last_language = (getattr(r, "language", "") or "")
+        return r
+
+    def transcribe_window(self, audio, sr, start, end, language=None, base=0.0):
+        """窗转写：audio 为 16k float32 缓冲区，切 [start,end) 送识别，段绝对
+        时间轴返回。base = audio[0] 对应的绝对秒（实时流式只保留尾段缓冲时为
+        非 0；离线整片传 0）。窗内单次 run（卡级串行锁内）；OutputTruncated
+        取部分转写降级（见 _run_transcribe），其余失败异常上抛（job 路单窗
+        失败不废任务由调用方兜）。"""
         if sr != 16000:
             raise ValueError(f"transcribe.cpp 引擎要求 16kHz 音频，收到 {sr}")
-        lo, hi = int(start * sr), min(int(end * sr), len(audio))
+        lo = int(max(0.0, float(start) - float(base)) * sr)
+        hi = min(int(max(0.0, float(end) - float(base)) * sr), len(audio))
         pcm = audio[lo:hi]
         if pcm.size == 0:
             return []
-        opts = self._run_options()
-        with self._lock:
-            r = self._tc.transcribe(self.model, pcm, language=language, **opts)
-        self.last_language = (getattr(r, "language", "") or "")
+        r = self._run_transcribe(
+            pcm, language, f"窗 {float(start):.1f}-{float(end):.1f}s")
+        if r is None:
+            return []
         return self._collect(r, float(start), window=(float(start), float(end)))
+
+    def open_native_stream(self, *, delay_tokens=6,
+                           min_decode_interval_ms=None, language=None):
+        """开启原生实时流（当前仅 voxtral family，delay-token）。
+
+        持句柄 `_lock` 至 NativeStream.reset：流式期间独占该卡，同卡批式
+        转写排队（避开原生「一个 Model 同时一个流在飞」的 Busy）。
+        delay_tokens 合法集 {1..15,30}（80ms/token；6=480ms 为 Mistral
+        推荐低延迟档），非法值直接 ValueError，不静默钳制。
+        min_decode_interval_ms None = 引擎默认。"""
+        if not card_stream_capable(self.card):
+            raise RuntimeError(
+                f"卡 {self.name}（{self.card['family']}）不支持原生实时流")
+        # 前端把「自动」显示成 "auto"，可能真传上来；transcribe.cpp 的
+        # stream_begin 只认真 ISO 码，"auto" 直接 unsupported language(10)。
+        if language and str(language).strip().lower() in ("auto", "none", ""):
+            language = None
+        d = 6 if delay_tokens is None else int(delay_tokens)
+        if d not in _DELAY_TOKENS_CHOICES:
+            raise ValueError(
+                f"num_delay_tokens={d} 非法（合法 {_DELAY_TOKENS_CHOICES}）")
+        fam = str(getattr(self.model, "arch", "") or "").lower()
+        if fam != "voxtral_realtime":
+            raise RuntimeError(f"模型 family={fam!r} 无对应 stream 扩展参数")
+        kw = {"num_delay_tokens": d}
+        if min_decode_interval_ms is not None:
+            kw["min_decode_interval_ms"] = int(min_decode_interval_ms)
+        opts = _tc().VoxtralRealtimeStreamOptions(**kw)
+        self._lock.acquire()
+        try:
+            sess = self.model.session()
+            raw = sess.stream(family=opts, language=language or None,
+                              timestamps="none")
+        except Exception:
+            self._lock.release()
+            raise
+        return NativeStream(self, raw, d, kw.get("min_decode_interval_ms"))
 
     def transcribe_full(self, audio, sr, language=None, on_segment=None):
         """单次 run 整段直送原语（无切分）。仅限短音频（≤~800s 实测安全，
@@ -581,10 +701,9 @@ class TcHandle:
             raise ValueError(f"transcribe.cpp 引擎要求 16kHz 音频，收到 {sr}")
         if audio.size == 0:
             return []
-        opts = self._run_options()
-        with self._lock:
-            r = self._tc.transcribe(self.model, audio, language=language, **opts)
-        self.last_language = (getattr(r, "language", "") or "")
+        r = self._run_transcribe(audio, language, "整段")
+        if r is None:
+            return []
         return self._collect(r, 0.0, window=(0.0, len(audio) / sr),
                              on_segment=on_segment)
 

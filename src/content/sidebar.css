@@ -354,6 +354,17 @@
   box-shadow: inset 3px 0 0 var(--beaver-primary); /* 左侧主色条用 inset 阴影 */
 }
 
+/* 实时未定稿尾行（live-asr-client 轮询的 tail）：弱化、斜体，定稿后
+ * 会由 appendASRSubtitle 追加为正常条目。 */
+.beaver-sub-item.beaver-sub-live .beaver-sub-content {
+  opacity: 0.72;
+  font-style: italic;
+}
+
+.beaver-sub-item.beaver-sub-live .beaver-sub-time {
+  opacity: 0.6;
+}
+
 /* 字幕行：grid 两列布局，左列时间专用（3em），右列正文。
  * 时间戳文本自带两个空格分隔正文，正文换行在右列内对齐，不顶格。
  * 3em 系按用户反馈"时间跟字幕正文间隔那么大干啥"由 4.5em 收窄而来。 */
@@ -968,11 +979,14 @@
 #beaver-sidebar[data-mode="float"] .beaver-header:active {
   cursor: grabbing;
 }
-/* 拖动后自由定位，脱离 top/right/bottom 固定 */
+/* 拖动后自由定位，脱离 right/bottom 固定。
+ * 注意：不能在这里写 `top:auto !important`——drag/恢复写入的是普通内联 top，
+ *   !important 会把它压掉，fixed 元素退回“静态位置”；body 末尾追加的浮动侧栏
+ *   静态位置在整页内容之后 → 一拖动就掉到视口外（直播页实测“一移动就消失”）。
+ *   第625次修正。 */
 .beaver-sidebar-dragged {
   bottom: auto !important;
   right: auto !important;
-  top: auto !important;
   position: fixed !important;
   transform: none !important;
 }

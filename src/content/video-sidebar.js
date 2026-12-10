@@ -409,8 +409,13 @@ export async function startSidebar(video, options = {}) {
     setSizeFrozen(false);
     if (_root.style.display !== 'none') {
       stopHeightSync();
-      _root.style.height = '';
-      _root.style.maxHeight = '';
+      // 第622次：浮动形态（直播/Shorts/generic）尺寸自管（默认右上角/用户拖动），
+      //   换集清空 height/maxHeight 会把它压回 min-height 内容高（“侧栏不见了/变矮”）。
+      //   仅内嵌形态需要清空后按新视频重测。
+      if (_root.dataset.mode !== 'float') {
+        _root.style.height = '';
+        _root.style.maxHeight = '';
+      }
       startSyncHeight();
     }
     // 视频提示始终可见；仅当用户之前手动点了 ✕ 关闭（display==='none'）时保持隐藏，

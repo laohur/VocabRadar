@@ -42,12 +42,25 @@ export function waitForVideo(timeout = 15000) {
   });
 }
 
-/** 等待视频有 duration（真正加载） */
+/** 等待视频有 duration（真正加载）
+ *  直播（B站 live）没有有限时长：duration 为 Infinity/NaN、readyState≥2 且
+ *  有画面即视为就绪（2026-12-09 P1 起 live 页注入侧栏供实时 ASR）。 */
 export function waitForVideoReady(video, timeout = 30000) {
   return new Promise((resolve, reject) => {
     const start = Date.now();
     const check = () => {
-      if (video.duration && !isNaN(video.duration)) return resolve();
+      const d = video.duration;
+      if (Number.isFinite(d) && d > 0) return resolve();
+      if (d === Infinity) {
+        console.log('[VocabRadar][video-detect] 直播视频就绪（duration=Infinity）');
+        return resolve();
+      }
+      if (video.readyState >= 2 && video.videoWidth > 0) {
+        // 直播/无时长兜底：有画面即可（B站 live 的 duration 可能先 NaN 后 Infinity）
+        console.log('[VocabRadar][video-detect] 无时长视频就绪（readyState=' + video.readyState
+          + ' videoWidth=' + video.videoWidth + ' duration=' + d + '）');
+        return resolve();
+      }
       if (Date.now() - start > timeout) return reject(new Error('视频加载超时'));
       setTimeout(check, 500);
     };

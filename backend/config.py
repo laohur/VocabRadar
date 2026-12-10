@@ -243,12 +243,16 @@ _BUILTIN_CARDS = [
     },
 ]
 
-# ASR 内置三卡（2026-10-29 用户裁定：后端统一 transcribe.cpp，卡片驱动；
+# ASR 内置四卡（2026-10-29 用户裁定：后端统一 transcribe.cpp，卡片驱动；
 # builtin 只读，用户可另存新卡改量化/参数）。字段与 core/asr_tc.normalize_card
 # 同构；vad_params 默认取 fw 同口径（threshold 0.5 / min_speech_ms 250 /
 # min_silence_ms 2000 / speech_pad_ms 400——asr_job 第564次 _WINDOW_MERGE_GAP
 # 的参数依据，行为零回归）。全部来自 handy-computer 官方 gguf（library 即
 # transcribe.cpp），文件名字节数已对 repo tree 逐一核实。
+# voxtral 卡（2026-12-10）：Mistral Voxtral-Mini-4B-Realtime-2602，13 语
+# 自动检测，无时间戳；社区 GGUF（ModelScope mysteriov/cloudlnk 与
+# VibeVoice）均为 CrispASR/audio.cpp 生态、arch 不符，仅 handy-computer
+# 仓库可被 transcribe.cpp 加载（实测）。
 _BUILTIN_ASR_CARDS = [
     {
         "name": "whisper-large-v3-turbo",
@@ -290,6 +294,20 @@ _BUILTIN_ASR_CARDS = [
         "diarize_capable": True,
         "desc": "中英模型，唯一支持说话人分离（Q4_K_M 约 617MB 盘；默认不跑 VAD，按固定时长时间窗 ≤60s 切分转写；说话人标签逐窗独立聚类，跨窗一致性仅供参考）",
         "desc_en": "zh/en model, the only one with speaker diarization (Q4_K_M ~617MB; no VAD by default — fixed-length time windows <=60s; per-window speaker IDs are clustered independently, cross-window consistency not guaranteed)",
+    },
+    {
+        "name": "voxtral-realtime-4b",
+        "family": "voxtral",
+        "gguf": "Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
+        "hf_repo": "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
+        "vad": "on",
+        "vad_params": {"threshold": 0.5, "min_speech_ms": 250,
+                       "min_silence_ms": 2000, "speech_pad_ms": 400},
+        "max_window_sec": 30,
+        "diarize": "off",
+        "diarize_capable": False,
+        "desc": "13 语（Mistral Voxtral-Mini-4B-Realtime，Apache-2.0；无时间戳——按 VAD 窗界出段；Q4_K_M 约 2.83GB 盘；窗上限 30s；真流式模型，实时路对本卡走原生 delay-token 流（asr.stream.native_stream），其余卡为固定 10s 硬切）",
+        "desc_en": "13 languages (Mistral Voxtral-Mini-4B-Realtime, Apache-2.0; no timestamps — segments follow VAD window bounds; Q4_K_M ~2.83GB; 30s window cap; natively streaming — the live-caption path uses its native delay-token stream (asr.stream.native_stream), other cards use fixed 10s chunks)",
     },
 ]
 
@@ -345,6 +363,41 @@ DEFAULTS = {
         # silero VAD gguf 显式路径覆盖；空 = backend/models/ 固定名（缺失
         # 自动补拉 hf → hf-mirror）。VAD 是引擎组件不设卡。
         "vad_model_path": "",
+        # 实时流式会话（P2-A，第648次用户裁定「恢复为最初10秒硬切」）：
+        # 音频从 0 起按固定块长（10s）严格相邻切分，每块收满即单次推理、
+        # 整块段直接定稿上屏；不滚动、不重叠，不做 VAD 断句/句末静音定稿/
+        # 两次一致/满载兜底，无 tail 实时行——等同历史 P1 固定 10s 块。
+        # 代价：延迟 = 块长 + 推理（无 tail 抢跑）；换来简单可预测、无 1s
+        # 碎片、无跨界裁剪丢词。首字与每块都等块满。第633次曾裁定退回 P1。
+        "stream": {
+            "max_sessions": 2,
+            # 第648次：固定硬切块长 10s（取 min(本值, 当前卡 max_window_sec)）。
+            # first_sec/step_min_sec 保留为 API 兼容字段，_cfg 里强制对齐块长
+            # （create 返回形状不变，前端无需改）；不再有「首条更短/滑窗步长」
+            # 的独立语义。滚动/定稿参数（step_safety/keep_left/commit_*/
+            # vad_params）一并移除——硬切不使用。
+            "window_max_sec": 10.0,
+            "first_sec": 10.0,
+            "step_min_sec": 10.0,
+            # 真流式（第650次）：卡 family 支持原生 delay-token 流（当前仅
+            # voxtral）时实时路走原生流：边收边喂、committed 增量定稿上屏 +
+            # tentative 进 tail，不再用上面的固定块长；其余卡仍固定块硬切。
+            # delay_tokens=6（80ms/token=480ms，合法集 {1..15,30}；Mistral
+            # 推荐低延迟档）。native_stream=false 则该卡也回落硬切。
+            "native_stream": True,
+            "delay_tokens": 6,
+            "feed_chunk_sec": 0.5,   # 原生流喂音频粒度（s）
+            # 点播“点击即采音缓存、失败/30s 到点一次性 flush”最多缓存 30s，
+            # 120s 上限留出实时追赶余量（第643次由 60 上调）。
+            "max_backlog_sec": 120.0,
+            # 旧会话自动结束口径（第651次）：前端异常退出留下的 streaming
+            # 会话按静默时长回收；新建原生会话时若旧会话音频闲置超
+            # takeover_idle_sec 则自动接管关闭，不再让用户撞 409。
+            "idle_poll_sec": 45.0,
+            "idle_audio_sec": 60.0,
+            "takeover_idle_sec": 20.0,
+            "finish_wait_sec": 15.0,
+        },
     },
     "ocr": {"engine": "rapidocr", "mode": "on-demand", "stopped": False},  # engine: llm | rapidocr；mode 仅 rapidocr 生效（llm 归 llm 段管）；stopped 默认随用随拉（20261101 裁定）
     # 翻译模型选择（值 = translate_llm.cards 卡片名，全部走翻译专用 llama-server
@@ -416,14 +469,15 @@ def load():
 
 
 def _migrate_asr(cfg):
-    """asr.engine 旧值归一 + 内置卡按名同步（内存视图，不回写磁盘——
+    """asr.engine 旧值归一 + 内置卡按名同步/补缺（内存视图，不回写磁盘——
     2026-10-29 统一 transcribe.cpp 后旧值 faster-whisper/qwen3-asr/moss/
     whisper-cpp 均静默回落唯一引擎；档位类旧键不迁移，选中卡缺省 whisper 卡）。
 
     内置卡为系统所有（管理页只读、同名另存被 400 拒），磁盘里的同名条目
     只是保存时的回声——deep_merge 列表整体覆盖，config.py 里改内置卡
-    （描述/参数）传不到存量配置，故按名用 _BUILTIN_ASR_CARDS 现值替换，
-    自定义卡不动、顺序保持。"""
+    （描述/参数）传不到存量配置，故按名用 _BUILTIN_ASR_CARDS 现值替换；
+    新增内置卡（2026-12-10 voxtral）同理自动补到列表末尾，否则存量
+    config.json 的 cards 整表覆盖会让新卡永远不可见。自定义卡不动、顺序保持。"""
     asr = cfg.get("asr") or {}
     eng = ((asr.get("engine")) or "").strip()
     if eng and eng != "transcribe-cpp":
@@ -434,6 +488,11 @@ def _migrate_asr(cfg):
         for i, c in enumerate(cards):
             if isinstance(c, dict) and c.get("name") in builtin:
                 cards[i] = copy.deepcopy(builtin[c["name"]])
+        have = {str(c.get("name")) for c in cards
+                 if isinstance(c, dict)}
+        for c in _BUILTIN_ASR_CARDS:
+            if c["name"] not in have:
+                cards.append(copy.deepcopy(c))
 
 
 def _migrate_translate(cfg):

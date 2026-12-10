@@ -59,6 +59,7 @@ import { isDebugLog } from '../lib/log-flag.js';
 let _overlay = null;
 let _video = null;
 let _subtitles = [];             // [{start, end, text}]
+let _liveTail = [];              // 实时未定稿尾段（每次轮询整体替换；优先于 _subtitles）
 let _annotationsCache = new Map(); // text -> annotations
 let _seen = new Set();           // 跨字幕去重
 let _enabled = true;
@@ -165,6 +166,11 @@ function injectOverlayStyles() {
 #beaver-subtitle-overlay .beaver-overlay-subtitle {
   word-break: break-word;
   white-space: pre-wrap;
+}
+/* 实时未定稿尾段：弱化 + 斜体，与定稿字幕区分（不写缓存）。 */
+#beaver-subtitle-overlay .beaver-overlay-subtitle.beaver-overlay-live {
+  opacity: 0.82;
+  font-style: italic;
 }
 /* 字幕正文生词高亮（首次/后续配色复用 CSS 变量）。
  * 词块 deco 装饰线由 applyWordColorVars 按生词条目（textStyle）派生为三个变量
@@ -601,6 +607,18 @@ async function renderSubtitle(subtitle) {
   const annEl = _overlay.querySelector('.beaver-overlay-annotations');
   const transEl = _overlay.querySelector('.beaver-overlay-trans');
   if (transEl) transEl.innerHTML = '';   // 默认清残留译文行（双语命中路径再填充）
+  // 实时未定稿尾段：纯文本先上屏，不做注释/双语（文本每次轮询都会变，
+  //   注释会反复失效重算）。定稿后走正常字幕条目再补注释。
+  if (subtitle.live) {
+    subtitleEl.classList.add('beaver-overlay-live');
+    subtitleEl.textContent = subtitle.text;
+    annEl.innerHTML = '';
+    if (!_enabled) return;
+    _overlay.style.display = 'block';
+    updateOverlayPosition();
+    return;
+  }
+  subtitleEl.classList.remove('beaver-overlay-live');
   // 双语模式：注释管线整体旁路（用户裁定"有了双语字幕，自然就不用注释了"）——
   // 原文纯文本上屏（无高亮无注释，生词翻译队列零触发），整句副行经
   // fetchBilingualLine 异步取回填下方（站上第二轨优先，实时翻译兜底）；
@@ -694,11 +712,30 @@ function applyAnns(subtitle, anns, annMode, subtitleEl, annEl) {
  *   未收敛的历史缓存等），正扫取第一命中的是最旧行，重叠期字幕滞后数秒；
  *   倒扫选 start 最大（最新）的命中行，与画面 CC 口径一致。 */
 function findCurrentSubtitle(time) {
+  // 实时未定稿尾段优先：它是最新解码结果，且在 committed 之后。
+  for (let i = _liveTail.length - 1; i >= 0; i--) {
+    const s = _liveTail[i];
+    if (time >= s.start && time <= s.end) return s;
+  }
   for (let i = _subtitles.length - 1; i >= 0; i--) {
     const s = _subtitles[i];
     if (time >= s.start && time <= s.end) return s;
   }
   return null;
+}
+
+/** 设置/替换实时尾段（未定稿）。传空数组即清除；不写 _subtitles，不触发注释。 */
+export function setLiveTail(items) {
+  const next = (Array.isArray(items) ? items : [])
+    .filter((s) => s && String(s.text || '').trim())
+    .map((s) => ({ start: Number(s.start) || 0, end: Number(s.end) || 0,
+                   text: String(s.text), live: true }))
+    .sort((a, b) => a.start - b.start);
+  const key = next.map((s) => s.start.toFixed(2) + ':' + s.text).join('|');
+  if (key === _liveTail.map((s) => s.start.toFixed(2) + ':' + s.text).join('|')) return;
+  _liveTail = next;
+  _lastKey = '';
+  if (_video && _enabled) onTimeUpdate();
 }
 
 /**
@@ -714,8 +751,10 @@ function onTimeUpdate() {
   if (key === _lastKey) {
     // 无字幕时（key 为空串）不更新位置：初始 _lastKey 恰为 ''，若放行则视频
     //   无字幕也每秒刷新位置（日志刷屏）。有字幕时仍需更新（全屏/缩放），
-    //   故仅当 key 非空才刷新。
+    //   故仅当 key 非空才刷新。实时尾段被清空（key 变回 ''）时必须显式隐藏，
+    //   否则 overlay 会停留在最后一条未定稿文本上。
     if (key) updateOverlayPosition();
+    else if (_overlay) _overlay.style.display = 'none';
     return;
   }
   _lastKey = key;
@@ -1233,6 +1272,7 @@ export function setMode(mode) {
 
 /** 停止 */
 export function stopOverlay() {
+  _liveTail = [];
   if (_video) _video.removeEventListener('timeupdate', onTimeUpdate);
   if (_scrollHandler) {
     window.removeEventListener('scroll', _scrollHandler, true);

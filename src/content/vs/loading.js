@@ -20,7 +20,7 @@ import { log } from './logger.js';
 import { escapeHtml, makeVideoKey, parsePlatformVideo } from './dom-utils.js';
 import { t } from '../../lib/i18n.js';
 import { toast } from './toast.js';
-import { getRoot, getSubtitlesRef, getActiveVideo, getVideoLearnLang, updateSubtitles } from '../video-sidebar.js';
+import { getRoot, getSubtitlesRef, getActiveVideo, getVideoLearnLang, updateSubtitles, isASRActive } from '../video-sidebar.js';
 // 无字幕终态钳位（apply() 此后不写 height/maxHeight，让外框回到内容自适应 ≈200px）
 import { setNoSubbed } from './sidebar-layout.js';
 
@@ -75,6 +75,12 @@ export function showLoading(msg) {
     }
     const rootNow = getRoot();
     if (rootNow && rootNow.classList.contains('loading')) {
+      // 第656次（用户报"都 asr 半天了，还弹出来叫我去 asr"）：ASR 已启动时
+      //   不再显示"字幕加载超时，可点击 🎤"，只解除 loading 态。
+      if (isASRActive()) {
+        rootNow.classList.remove('loading');
+        return;
+      }
       log('loading 超时 ' + (LOADING_TIMEOUT_MS / 1000) + 's，自动显示超时提示');
       showNoSubtitle('subtitleTimeoutTip');
     }
@@ -110,6 +116,13 @@ export function showNoSubtitle(msg) {
   if (!_root) return;
   // 不清空 _subtitles/_subEntries/_allAnnotations：保留旧数据供 tabs 切换
   clearLoading();
+  // 第656次（用户报"都 asr 半天了，还弹出来叫我去 asr"）：ASR 运行中不得用
+  //   "无字幕/点击 🎤"提示替换正在滚动的识别结果——启动链尾、选轨、自动重拉
+  //   等异步路径都可能晚到并调用本函数。保留现场，只清 loading 计时器。
+  if (isASRActive()) {
+    log('ASR 运行中，忽略无字幕提示');
+    return;
+  }
   const panel = _root.querySelector('#beaver-subtitle-panel');
   if (panel) {
     // msg 为已知 i18n key 时按 key 渲染（标记 data-i18n，切换 UI 语言时 applyI18n 自动更新）；

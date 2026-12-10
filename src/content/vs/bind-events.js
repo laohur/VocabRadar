@@ -424,6 +424,7 @@ export function bindEvents(options = {}) {
     // 用户状态机：✕ 是显式关闭——打标记后文本悬浮球恢复为唯一入口
     // （syncBallWithVideoSidebar 靠该标记区分"关闭"与"📄切走"，前者放行球、后者不放）。
     try { _root.dataset.userClosed = '1'; } catch (err) { /* ignore */ }
+    console.info('[VocabRadar][video-sidebar] ✕ 关闭侧栏（display:none；刷新页面恢复）');
     log('用户关闭视频提示（仅本次会话，刷新恢复；悬浮球已恢复）');
   });
 
@@ -432,12 +433,28 @@ export function bindEvents(options = {}) {
   collapseBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleSidebarCollapse();
+    // 免调试开关日志（直播“点一下顶栏就消失”取证用，第623次）
+    try {
+      console.info('[VocabRadar][video-sidebar] 折叠按钮点击 →',
+        _root.classList.contains('beaver-collapsed') ? '已折叠（只剩顶条）' : '已展开');
+    } catch (err) { /* ignore */ }
   });
   // 用户裁定"侧栏先折叠，有内容了再展开，而不是先展开空着"：启动一律折叠，
   // 不恢复 storage.sidebarCollapsed（此前"先展开 loading/空面板"即源于此）。
   // 首批真实内容到达时由 updateSubtitles/appendASRSubtitle 自动展开一次。
   // 引导页 mount 模式例外：预览容器需要直接可见内容。
-  if (!options.mount) {
+  // B站直播例外（第623次）：直播没有官方字幕，autoExpandOnce 等不到内容，
+  //   侧栏会长期停在折叠态（只剩顶条），点顶栏又易误触 ◀/📄“消失”。
+  //   直播页启动即展开，并隐藏 📄（直播页无正文可切文本形态，误触=整栏消失）。
+  const _isLiveHost = /(^|\.)live\.bilibili\.com$/i.test(location.hostname);
+  if (_isLiveHost) {
+    setSidebarCollapsedFlag(false);
+    _root.classList.remove('beaver-collapsed');
+    if (collapseBtn) collapseBtn.textContent = '◀';
+    const _formBtnLive = _root.querySelector('#beaver-form-btn');
+    if (_formBtnLive) _formBtnLive.style.display = 'none';
+    console.info('[VocabRadar][video-sidebar] 直播页：侧栏启动即展开，隐藏形态切换按钮');
+  } else if (!options.mount) {
     setSidebarCollapsedFlag(true);
     _root.classList.add('beaver-collapsed');
     collapseBtn.textContent = '▶';
@@ -462,6 +479,7 @@ export function bindEvents(options = {}) {
       }));
       setHiddenByFormSwitch(true);
       _root.style.display = 'none';
+      console.info('[VocabRadar][video-sidebar] 📄 切换形态 → 视频侧栏整体隐藏（display:none）');
       log('切换形态 → 文本侧栏（视频侧栏整体隐藏）');
     });
   }

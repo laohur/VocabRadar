@@ -162,7 +162,10 @@ export async function startASR(opts) {
     console.warn('[VocabRadar][asr-client][' + _ts() + '] backend job 提交失败:', reason);
     stopASR();
     const err = new Error(t('asr.backendUnavailable', { reason }));
-    err.code = 'BACKEND_UNAVAILABLE';
+    // net=true 才是 backend 没跑通（实时也救不了）；HTTP 4xx/5xx 可能是该 URL
+    // 不能整片下载，交给上层决定是否回落页面采音实时识别。
+    err.code = (submit && submit.net) ? 'BACKEND_UNAVAILABLE' : 'JOB_SUBMIT_FAILED';
+    err.reason = reason;
     throw err;
   }
   pushStatusLocal('job-submitted', 'job ' + submit.id + (submit.cached ? ' (cache hit)' : ''), { jobId: submit.id });
@@ -337,7 +340,13 @@ async function pollJobOnceInner() {
     console.warn('[VocabRadar][asr-client][' + _ts() + ']', msg);
     const cb = _onError;
     stopASR();
-    if (cb) { try { cb(new Error(msg)); } catch (e) { /* ignore */ } }
+    if (cb) {
+      // JOB_FAILED：整片下载/转写失败（含无法下载的直播/DRM），上层可回落实时采音。
+      const err = new Error(msg);
+      err.code = 'JOB_FAILED';
+      err.reason = resp.error || '';
+      try { cb(err); } catch (e) { /* ignore */ }
+    }
   }
 }
 

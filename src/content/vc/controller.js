@@ -145,13 +145,19 @@ async function rePullSubtitlesForLang() {
 
 /** 判断当前页面是否为本扩展支持的目标视频页
  * 用户要求"处理不了的视频不显示窗口，参照videoseek"。
- * 非目标页面（B站番剧/直播/首页/空间、YouTube非watch页）不注入侧栏，避免"现眼"。
- * B站仅普通视频页 /video/BVxxx 或 /video/avxxx 支持；番剧 /bangumi/、直播 /live/ 不支持。
+ * 非目标页面（B站番剧/首页/空间、YouTube非watch页）不注入侧栏，避免"现眼"。
+ * B站普通视频页 /video/BVxxx 或 /video/avxxx 支持；番剧 /bangumi/ 不支持。
+ * **B站直播 live.bilibili.com/<room>（含 /blanc/<room>）2026-12-09 起支持**：
+ *   直播无官方字幕轨，注入侧栏只是为了提供 🎤 实时 ASR（P1，docs/plan-实时字幕.md）。
  * YouTube 仅 /watch 页支持；首页/搜索/频道/shorts 等不支持。
  */
 function isSupportedPage(platform) {
   const path = location.pathname;
   if (platform === PLATFORM.BILIBILI) {
+    // 直播域名与正片不同域：live.bilibili.com/<房间号>
+    if (location.hostname.endsWith('live.bilibili.com')) {
+      return /^\/(\d+|blanc\/\d+|blackboard\/\d+)(\/|$)/.test(path);
+    }
     return /\/video\/(BV[\w]+|av\d+)/i.test(path);
   }
   if (platform === PLATFORM.YOUTUBE) {

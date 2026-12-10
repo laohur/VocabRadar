@@ -29,6 +29,11 @@ verified (SHA-256) before use.
     line falls back to machine translation.
   - Compact or detailed notes; click a subtitle timestamp to jump to that line.
   - One click copies the annotated subtitles into the comment / danmaku box.
+  - **Live captions** — in Bilibili / YouTube live rooms, press 🎤 to caption
+    the stream while it plays. The tab's audio is captured in the browser and
+    sent only to your own optional companion app; on-demand videos keep using
+    whole-media transcription and fall back to live capture when a download
+    fails.
 - **Learn words from the web** — new words in any page's text are highlighted,
   with hover definitions and right-click lookup; the side panel collects the
   page's new words with their example sentences.
@@ -37,10 +42,10 @@ verified (SHA-256) before use.
   rank, tags and translation.
 - **Learn without subtitles** — subtitle-less videos, recordings and uploaded
   audio/video are transcribed **on your own machine** by the optional free
-  local companion app (faster-whisper, Qwen3-ASR, MOSS or whisper.cpp — pick
-  the engine in the companion app); OCR reads the text in the current video
-  frame (burned-in subtitles, slides) through the companion app or your own
-  OpenAI / Anthropic-compatible key. Everything else works without it.
+  local companion app (Whisper large-v3-turbo, Qwen3-ASR, MOSS or Voxtral
+  realtime — pick the card in the companion app); OCR reads the text in the
+  current video frame (burned-in subtitles, slides) through the companion app
+  or your own OpenAI / Anthropic-compatible key. Everything else works without it.
 - **AI chat** — a built-in chat panel works with the local companion app's
   models, the VocabRadar backend, or your own OpenAI / Anthropic-compatible key.
 - **Optional local companion app** — a small Python service on

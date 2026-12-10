@@ -61,6 +61,21 @@ export function pcmF32ToWavBlob(f32, sampleRate) {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+/** Int16 PCM → WAV Blob（实时字幕 P1：内容侧先降 Int16，消息体积减半） */
+export function pcmS16ToWavBlob(i16, sampleRate) {
+  const n = i16.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const wstr = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+  wstr(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); wstr(8, 'WAVE'); wstr(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); wstr(36, 'data'); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (let i = 0; i < n; i++, o += 2) v.setInt16(o, i16[i], true);
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
 /** 计算 md5 哈希（使用 js-md5 库，已挂到 self.md5） */
 export function md5Hex(str) {
   if (typeof self !== 'undefined' && self.md5) {

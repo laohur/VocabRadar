@@ -11,8 +11,10 @@
 //   1 = 延迟 2 秒注入右列
 //   2 = 延迟 5 秒注入右列
 //   3 = 评论区挂载后再注入右列（waitForBiliCommentsThen，30 秒超时兜底照常注入）
-//       【默认】仅对 bilibili 生效——非 B站域立即注入（YouTube 页永远没有
-//       bili-comments，等 30s 超时会让用户实测"YouTube 视频侧栏很久之后才有"）
+//       【默认】仅对 bilibili 点播页生效——非 B站域立即注入（YouTube 页永远没有
+//       bili-comments，等 30s 超时会让用户实测"YouTube 视频侧栏很久之后才有"）；
+//       B站直播页（live.bilibili.com）同样立即注入（直播无 bili-comments，
+//       评论在右侧聊天栏，等 30s 会让直播侧栏长期缺席，见第620次）
 //   4 = 浮动注入（挂 body 顶层 fixed，不进右列文档流——隔离「插入位置」变量）
 //   5 = 不注入（基线，等同抑制侧栏对照）
 //
@@ -77,6 +79,19 @@ export function waitForBiliCommentsThen(fn) {
     try {
       console.log('[VocabRadar][inject-timing] 档3 非B站域（' + location.hostname
         + '）跳过评论区等待，立即注入 @' + Math.round(performance.now()) + 'ms');
+    } catch (e) { /* ignore */ }
+    fn();
+    return;
+  }
+  // B站**直播**页没有 bili-comments（评论走右侧聊天栏 .chat-history-panel），
+  //   等评论区必然 30s 超时才注入 → 房间页 #beaver-sidebar 长期缺席，
+  //   期间点 🎬 复活又重启控制器、新闭包重新等 30s，侧栏永远出不来。
+  //   直播右栏 .aside-area 在初始 DOM 即就位，无需等 Vue hydration，立即注入
+  //   （injectIntoPage 自带 MutationObserver 等容器，容器晚到也会补插）。
+  if (/(^|\.)live\.bilibili\.com$/i.test(String(location.hostname || ''))) {
+    try {
+      console.log('[VocabRadar][inject-timing] 档3 直播页无评论区，跳过等待，立即注入 @'
+        + Math.round(performance.now()) + 'ms');
     } catch (e) { /* ignore */ }
     fn();
     return;

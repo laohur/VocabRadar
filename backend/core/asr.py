@@ -66,6 +66,8 @@ class AsrEngine:
         self._manual_stop = bool(self.cfg.get("stopped"))
         self._load_note = ""           # 最近一次加载失败说明（status 透出）
         self._last_used = 0.0
+        self._streams = 0              # 实时原生流占用数（非 0 时禁卸载/停机）
+        self._pending_release = False   # 流结束后补卸载（手动停机时流仍在飞）
         if self.mode == "on-demand":
             threading.Thread(target=self._idle_watch, daemon=True).start()
 
@@ -120,7 +122,22 @@ class AsrEngine:
             finally:
                 self._starting = False
 
-    def _release(self):
+    def stream_acquire(self):
+        """实时原生流占用登记（防止 on-demand 空闲卸载/手动停机打断会话）。"""
+        with self._lock:
+            self._streams += 1
+            self._last_used = time.time()
+
+    def stream_release(self):
+        """实时原生流释放；若已请求停机则补卸载。"""
+        with self._lock:
+            self._streams = max(0, self._streams - 1)
+            if self._streams == 0 and self._pending_release and self._handle is not None:
+                self._pending_release = False
+                self._release_locked()
+
+    def _release_locked(self):
+        """释放当前句柄（调用方持 self._lock）。"""
         handle, self._handle, self._loaded_card = self._handle, None, None
         self._load_note = ""
         if handle is not None:
@@ -139,7 +156,10 @@ class AsrEngine:
             if self._starting:
                 raise RuntimeError("ASR 引擎正在加载中，请稍候再关停")
             self._manual_stop = True
-            self._release()
+            if self._streams:
+                self._pending_release = True   # 流结束后再卸载
+            else:
+                self._release_locked()
             asr_tc.release_vad()
         config.set_engine_stopped("asr", True)  # 持久化主动关停
 
@@ -149,8 +169,9 @@ class AsrEngine:
             time.sleep(30)
             with self._lock:
                 if (self._handle is not None and not self._starting
+                        and self._streams == 0
                         and time.time() - self._last_used > timeout):
-                    self._release()
+                    self._release_locked()
 
     def status(self):
         """/api/asr/status 与 /api/status 用。"""

@@ -372,6 +372,7 @@ PAGES.asr = async function (main) {
     ['whisper', 'whisper (default; VAD + windowed transcription)'],
     ['qwen3', 'qwen3 (no timestamps; window bounds as timeline)'],
     ['moss', 'moss (speaker diarization; no VAD by default)'],
+    ['voxtral', 'voxtral (realtime; no timestamps; window bounds as timeline)'],
   ];
   const VAD_PARAM_KEYS = ['threshold', 'neg_threshold', 'min_speech_ms',
     'min_silence_ms', 'speech_pad_ms', 'max_speech_ms'];
@@ -451,7 +452,7 @@ PAGES.asr = async function (main) {
     form.append(field(t('Model family'), inputs.family));
     mk('gguf', t('GGUF file name (stored in backend/models/)'), 1);
     mk('hf_repo', t('HF repo (empty = locate only, no auto-download)'), 1);
-    inputs.vad = select([['', t('Family default (whisper/qwen3 on, moss off)')],
+    inputs.vad = select([['', t('Family default (whisper/qwen3/voxtral on, moss off)')],
       ['on', 'on'], ['off', 'off']], c.vad || '');
     form.append(field(t('VAD (blank = family default)'), inputs.vad));
     mk('max_window_sec', t('Max window seconds (blank = family default)'), 1);

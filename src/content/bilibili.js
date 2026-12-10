@@ -12,7 +12,7 @@
 //   匹配/存储逻辑唯一来源 src/lib/deactivate.js（非打包入口文件，原样进 dist）。
 
 (async () => {
-  console.log('[VocabRadar][content-bilibili] B站 content script 已加载');
+  console.log('[VocabRadar][content-bilibili] B站 content script 已加载:', location.hostname, location.pathname);
   // 不做词典预热：词典仅由 text-hint startHint 按需 await loadDictionary() 加载一次（singleton）
   try {
     let deact = null;
